@@ -1,3 +1,7 @@
+> [!IMPORTANT]
+> The official magna repository has moved to [Qosmos-Technology/magna](https://github.com/Qosmos-Technology/magna).
+> This is itpyi's personal development fork.
+
 # magna: Magic-state-factory Assessment via Global Network Algebra
 
 *Copia magiarum quam simulare possumus **magna** est!*
