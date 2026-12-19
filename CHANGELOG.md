@@ -25,6 +25,8 @@ Notable changes to magna, newest first.
 - The ideal-state fingerprint in results no longer depends on where the target file is stored,
   so the same task run from two directories reports the same fingerprints.
   Ideal-state fingerprint values differ from those reported by earlier versions.
+- The README, the user manual and the installation instructions link to magna's new home,
+  [Qosmos-Technology/magna](https://github.com/Qosmos-Technology/magna). The old link to the user manual was broken.
 
 ## 0.2.0 (2026-10-26)
 

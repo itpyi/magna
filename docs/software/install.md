@@ -24,11 +24,11 @@ To use the experimental [CUDA sampler](cuda.md), install the `cuda12` extra: `py
 
 ## Install a released version
 
-Every release has a tag, listed on the [releases page](https://github.com/itpyi/magna/releases).
+Every release has a tag, listed on the [releases page](https://github.com/Qosmos-Technology/magna/releases).
 To install one without cloning the repository, name its tag, here `vX.Y.Z`:
 
 ```sh
-python -m pip install "magna-quantum @ git+https://github.com/itpyi/magna.git@vX.Y.Z"
+python -m pip install "magna-quantum @ git+https://github.com/Qosmos-Technology/magna.git@vX.Y.Z"
 ```
 
 This installs the package and the `magna` command, not the examples.

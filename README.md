@@ -36,7 +36,7 @@ An experimental [CUDA backend](docs/software/cuda.md) runs physical and importan
 
 ## Documentation
 
-[User manual](https://itpyi.github.io/magna/)
+[User manual](https://qosmos-technology.github.io/magna/)
 
 - [Overview](docs/software/index.md), [installation](docs/software/install.md) and [tutorial](docs/software/getting-started.md)
 - [Concepts](docs/software/concepts.md): what is exact, what is sampled, and how results are defined
