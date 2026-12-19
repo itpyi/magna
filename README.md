@@ -82,6 +82,23 @@ Yifei Wang and Yingfei Gu, *Magna: simulating magic state factories as cheaply a
 
 To make your results reproducible, also state the magna version you used (`magna --version`).
 
+## Papers using magna
+
+We are glad to add papers that use magna to this list.
+A maintainer may contact you to ask for your approval before adding your paper,
+or you are welcome to open an issue with the reference yourself.
+
+- Cheng-Cheng Yu, Zi-Han Chen, Ming-Cheng Chen and Chen Zhao,
+  *Efficient and Addressable Magic State Cultivation on High-Rate Codes*,
+  [arXiv:2612.05984](https://arxiv.org/abs/2612.05984) (2026).
+  magna samples the paper's gigaquop route, whose global double check applies T gates on a bicycle chain code.
+
+## Related software
+
+- [rmagna](https://github.com/nzy1997/rust-qec/tree/master/rmagna), in the
+  [RustQEC](https://github.com/nzy1997/rust-qec) workspace, is a Rust implementation of magna
+  maintained separately by the RustQEC authors.
+
 ## License
 
 magna is distributed under the [Mozilla Public License 2.0](LICENSE).
