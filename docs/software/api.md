@@ -115,7 +115,7 @@ probability = Simulator(ir).probability(SampleAssignment(true={"m": 0}))
 | `SampleAssignment` | True record values, original faults and report flips for one outcome |
 | `Simulator(ir, options=None)` | `probability(assignment)`, `compile(assignment)`, `evaluate_observable(...)`, `sample_one(...)` |
 | `BoundaryTask`, `BoundarySampler` | Event queries and causal sampling on an `InstrumentIR` |
-| `NoiseModel` | Original-site noise draws with exact likelihood ratios |
+| `NoiseModel` | Fault draws from the error model at their original sites, with exact likelihood ratios |
 | `ExactScalar`, `StabilizerKet`, `StabilizerExpansion` | Exact value types |
 
 The [operation-level reference](architecture/operations.md) and

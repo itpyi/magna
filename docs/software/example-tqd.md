@@ -41,7 +41,7 @@ fixed exit rule turns the reported green readout into CZ corrections on the data
 The output is the two toric-code blocks, still encoded.
 
 `layout.json` names every measurement record (`entrance.A.g.0.0`, `memory.0.B.b.1.0`, …),
-records the lattice size, depth, noise probabilities and the noise window, and lists the output mapping.
+records the lattice size, depth, error probabilities and the noise window, and lists the output mapping.
 
 ## Decoder calls in the circuit
 

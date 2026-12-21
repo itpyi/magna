@@ -8,7 +8,7 @@ the table at the end lists every packaged task.
 
 | Walkthrough | Feedback | What it shows |
 |---|---|---|
-| [RP² cultivation](example-rp2.md) | Affine (`rec` controls) | A pinned literature circuit with physical noise, detector postselection and a logical T target |
+| [RP² cultivation](example-rp2.md) | Affine (`rec` controls) | A pinned literature circuit with its physical error model, detector postselection and a logical T target |
 | [Magic-state distillation](example-distillation15.md) | Affine (`CONTROL[XOR]`) | 15-to-1 and Bravyi–Haah injection, Clifford corrections, detector acceptance, ideal targets, exact enumeration |
 | [TQD memory](example-tqd.md) | External matching decoder | Long detector histories, decoder state in registers, a decoder-controlled exit and a multi-qubit encoded target |
 
@@ -36,7 +36,7 @@ Run each task in its own Python process, because decoder module names are local 
 
 | File | Role |
 |---|---|
-| `physical.magna` | The protocol as implemented: preparation, gates, noise, measurements, corrections and the `POSTSELECT` acceptance condition |
+| `physical.magna` | The protocol as implemented: preparation, gates, error channels, measurements, corrections and the `POSTSELECT` acceptance condition |
 | `task.json` (or a named `*.task.json`) | Output qubits, ideal target and optional recovery |
 | `ideal.magna`, `target.magna`, `recovery.magna` | Circuits referenced by the task |
 | `controllers.json`, `decoder/` | External decoder bindings and their local code |
@@ -44,7 +44,7 @@ Run each task in its own Python process, because decoder module names are local 
 | `requirements.txt` | Python dependencies of the task and its decoder |
 
 Change `shots`, `seed`, `options` or `sampling` in `run.json` to reconfigure a task;
-the physical noise lives in the circuit file.
+the physical error model lives in the circuit file.
 
 ### Reading a result
 
@@ -85,4 +85,4 @@ Small tutorial files that are not protocol tasks live in `tests/fixtures/`:
 `basic` (one-qubit circuits, parity feedback, an installable majority decoder),
 `importance-sampling`, `terminal-recovery`, `nonlinear-injection` (a two-qubit majority-feedback
 check against an exact formula) and `distillation15` (the 15-to-1 circuit of the
-[distillation walkthrough](example-distillation15.md) and a generator for other noise rates).
+[distillation walkthrough](example-distillation15.md) and a generator for other error rates).

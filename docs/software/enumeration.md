@@ -24,7 +24,7 @@ print(result["totals"])
 
 The circuit, task, ideal state, recovery and decoder bindings are the same as for `run`.
 Remove `sample_records` from the task; enumeration sums histories rather than sampling them.
-Enumeration always uses the physical noise; a `--sampling` proposal is rejected.
+Enumeration always uses the physical error model; a `--sampling` proposal is rejected.
 
 ## What counts as weight
 

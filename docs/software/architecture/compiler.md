@@ -28,7 +28,7 @@ It does this once for each *reference network* the task needs:
 |---|---|---|
 | Acceptance | always | The mass of the acceptance event, with the output traced out |
 | Fidelity | with an ideal target | The overlap of the accepted output with the target, after recovery |
-| Sampling | with external decoders, guarded noise or `sample_records` | The distribution of the measurement bits that must be sampled, with selection and output traced |
+| Sampling | with external decoders, guarded error channels or `sample_records` | The distribution of the measurement bits that must be sampled, with selection and output traced |
 
 The physical circuit and the terminal recovery are compiled together as one network.
 Preparation draws no randomness and calls no decoder.
@@ -37,7 +37,7 @@ Preparation draws no randomness and calls no decoder.
 
 Each `sample(rng)` call:
 
-1. draws faults and report flips from the declared noise, or from the importance proposal;
+1. draws faults and report flips from the declared error model, or from the importance proposal;
 2. walks the circuit in causal order and, at each external decoder call, samples the reported
    bits that decoder reads from the sampling network, given the faults and the decisions so far;
 3. calls the decoder and records its decision;
@@ -58,7 +58,7 @@ Both keep draws with zero acceptance, and both use the same target overlap.
 | `resource_summary` | The largest and the summed decomposition bounds over all prepared networks |
 | `compiler_diagnostics` | Per stage: rotation layer sizes, which layer was kept on shared coordinates, phase-copy ancillas, Clifford gate count and path variables (see below) |
 | `sampled_history`, `conditional_noise` | Whether measurement bits are sampled, and whether guarded channels are present |
-| `reference_scope`, `guarded_noise_coverage` | Fixed descriptions of how the prepared networks cover later queries and guarded noise |
+| `reference_scope`, `guarded_noise_coverage` | Fixed descriptions of how the prepared networks cover later queries and guarded error channels |
 | `preparation_seconds` | Preparation time |
 
 An entry's `reference_outcomes` are the measurement outcomes at which that network was prepared;
@@ -79,7 +79,7 @@ report does not change from draw to draw.
 
 `magna validate` checks the file and task without building decompositions;
 `inspect` completes preparation and returns the report above.
-Physical draws use the declared noise exactly; importance sampling changes only the proposal
+Physical draws use the declared error model exactly; importance sampling changes only the proposal
 and keeps the exact likelihood ratio. See [sampling methods](../sampling.md),
 [exact enumeration](../enumeration.md) and [resource options](../options.md).
 

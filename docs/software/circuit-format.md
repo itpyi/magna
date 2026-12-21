@@ -3,7 +3,7 @@
 Circuits are plain text files, conventionally named `.magna`.
 The grammar follows [Stim's circuit format](https://github.com/quantumlib/Stim/blob/main/doc/file_format_stim_circuit.md)
 for gates, targets, measurement lookbacks and Pauli products, and adds classical control
-registers, external functions, conditional noise and in-circuit postselection.
+registers, external functions, conditional error channels and in-circuit postselection.
 
 ```text
 # Comments start with a hash.
@@ -31,7 +31,7 @@ Write preparation gates at the beginning of the file to start from any other sta
 | Three-qubit gates | `CCZ CCX` |
 | Resets | `R RX RY` |
 | Measurements | `M MX MY MR MRX MRY MXX MYY MZZ MPP` |
-| Noise | `X_ERROR Y_ERROR Z_ERROR DEPOLARIZE1 DEPOLARIZE2 PAULI_CHANNEL_1 PAULI_CHANNEL_2 CORRELATED_ERROR ELSE_CORRELATED_ERROR`, and `M(p)` for report flips |
+| Error channels | `X_ERROR Y_ERROR Z_ERROR DEPOLARIZE1 DEPOLARIZE2 PAULI_CHANNEL_1 PAULI_CHANNEL_2 CORRELATED_ERROR ELSE_CORRELATED_ERROR`, and `M(p)` for report flips |
 | Annotations | `DETECTOR OBSERVABLE_INCLUDE QUBIT_COORDS SHIFT_COORDS TICK` |
 | Classical | `CONTROL`, `POSTSELECT` |
 | Structure | `REPEAT n { ... }` |
@@ -40,7 +40,7 @@ Accepted aliases are `CNOT`, `ZCX`, `ZCY`, `ZCZ`, `MZ`, `MRZ`, `RZ`, `E` and `H_
 `S_DAG`, `T_DAG` and `CS_DAG` are the inverses of `S`, `T` and `CS`.
 Targets within one gate must be distinct.
 `MPP X0*X1 Z2` records the `X0X1` and `Z2` measurements as two separate results.
-Noise instructions are described on the [noise](noise.md) page.
+Error channels are described on the [error model](noise.md) page.
 
 ## Measurement records, detectors and registers
 

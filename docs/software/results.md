@@ -41,7 +41,7 @@ not the mean of per-draw ratios. Its standard error uses the paired delta method
 `conditional_error` is `null` when the aggregate acceptance is zero.
 
 Standard errors describe variation over the sampled faults and decoder inputs.
-A task with no noise, no external decoder and no requested records has zero standard error.
+A task with no error channels, no external decoder and no requested records has zero standard error.
 With fewer than two completed draws, standard errors are `null`.
 
 ## Very small and very large values
@@ -93,7 +93,7 @@ the task, the route, the decoder bindings with their record dependencies, and th
 `compilation` report with its resource summary. Use it to confirm that a task is what you
 intended and to see its resource requirement before committing to a long run.
 `compilation.sampled_history` tells you whether any measurement bits will be sampled
-(external decoders, guarded noise or `sample_records`), and `compilation.conditional_noise`
+(external decoders, guarded error channels or `sample_records`), and `compilation.conditional_noise`
 whether guarded channels are present.
 
 ## Progress reports

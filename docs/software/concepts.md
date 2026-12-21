@@ -30,7 +30,7 @@ The [resource options](options.md) bound each of these quantities.
 
 A task is specified by up to three circuit files in the same syntax, each with a distinct role.
 
-| File | Role | Noise | Classical functions |
+| File | Role | Error model | Classical functions |
 |---|---|---|---|
 | Physical circuit | The protocol as implemented: preparation, gates, faults, measurements, feedback | As declared | Allowed |
 | Terminal recovery (optional) | A noiseless correction step applied to the selected output before comparing with the target | None | Allowed |
@@ -110,14 +110,14 @@ exactly unbiased at small sample counts.
 
 | Part of a run | Treatment |
 |---|---|
-| Pauli faults and report flips | Sampled from the declared noise (or an importance proposal) |
+| Pauli faults and report flips | Sampled from the declared error model (or an importance proposal) |
 | Reported bits read by external decoders | Drawn by the history sampler, given the faults and earlier decisions |
 | Records requested through `sample_records` | Drawn by the history sampler |
 | All other measurements | Integrated analytically |
 | Acceptance and error for one draw | Exact, including all interference terms |
 
 Standard errors therefore describe sampling variation over faults and decoder inputs only.
-A circuit without noise, without external decoders and without requested records gives
+A circuit without error channels, without external decoders and without requested records gives
 zero standard error after any number of shots.
 
 Two *history samplers* are available for these measurement bits:
@@ -131,7 +131,7 @@ Both are unbiased. [Sampling methods](sampling.md) explains when to prefer which
 | Estimator | Command | Use when |
 |---|---|---|
 | Physical sampling | `magna run` | Errors are common enough to be observed in the available shots |
-| Importance sampling | `magna run --sampling` | Errors are rare combinations of faults; scale up noise and reweight |
+| Importance sampling | `magna run --sampling` | Errors are rare combinations of faults; scale up error rates and reweight |
 | Exact enumeration | `magna enumerate` | Low-weight fault sectors dominate and you want exact numbers with bounds |
 
 All three accept the same physical circuit, task, ideal state, recovery and decoder bindings.

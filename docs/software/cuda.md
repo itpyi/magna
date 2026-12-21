@@ -76,11 +76,11 @@ for `exact_marginal`, `CudaSampler` raises `ValueError`.
 
 The CUDA sampler supports a task when:
 
-- its noise is unconditional and `sample_records` is empty;
+- its error channels are unconditional and `sample_records` is empty;
 - it has no observables;
 - it uses physical sampling, or importance sampling in which every scaled noise location
   has the same total error probability and there are between 2 and 512 of them.
-  A noise location is one target qubit or qubit pair of a noise instruction, one correlated-error chain,
+  A noise location is one target qubit or qubit pair of an error channel, one correlated-error chain,
   or one noisy measurement;
 - if the task has no decoder calls and the ideal state uses postselection, its postselection probability is a power of two;
 - if the task has decoder calls, it uses the `affine_support` history sampler.

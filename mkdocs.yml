@@ -14,7 +14,7 @@ nav:
   - Concepts: concepts.md
   - User guide:
       - Circuit files: circuit-format.md
-      - Noise: noise.md
+      - Error model: noise.md
       - Classical feedback and decoders: controllers.md
       - Tasks and targets: tasks.md
       - Running and reading results: results.md
