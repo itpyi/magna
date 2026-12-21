@@ -68,8 +68,8 @@ def enumerate_errors(circuit, *, max_weight, task=None, ideal_state=None, recove
                 completed_patterns=0, feedback_branches=0, failures=[], totals=None, by_weight=[],
                 patterns=[] if include_patterns else None)
     result['route'] = compiled.route
-    action_table = compiled.noise_schedule.actions
     if include_patterns:
+        action_table = compiled.noise_schedule.actions
         result['category_definitions'] = [dict(index=i, channels=[
             dict(index=j, probability=dict(numerator_hex=hex(p[0]), denominator_hex=hex(p[1])),
                  operation_id=oid, report=value if oid == 'report' else None,
@@ -82,8 +82,10 @@ def enumerate_errors(circuit, *, max_weight, task=None, ideal_state=None, recove
             max_patterns, max_branches, max_record_bits)
         state = _native.file_enumeration_state(cursor)
         result['required_patterns'] = state['required_patterns']
-        while (pattern := _native.next_file_enumeration(cursor)) is not None:
-            if include_patterns:
+        if not include_patterns:
+            _native.next_file_enumeration(cursor, False)
+        else:
+            while (pattern := _native.next_file_enumeration(cursor, True)) is not None:
                 result['patterns'].append(dict(weight=pattern['weight'],
                     choices=[dict(category=c, channel=v) for c, v in pattern['selected']],
                     probability=dict(numerator_hex=hex(pattern['probability']), denominator_hex=hex(state['denominator'])),

@@ -28,27 +28,39 @@ PyObject* make_file_enumeration(PyObject*, PyObject* args) {
         return PyCapsule_New(result.release(), "magic-file-enumeration-v1", file_enumeration_destructor);
     } catch(...) { return execution_error(); }
 }
-PyObject* next_file_enumeration(PyObject*, PyObject* cap) {
+PyObject* next_file_enumeration(PyObject*, PyObject* args) {
     try {
+        PyObject* cap;
+        int details;
+        if(!PyArg_ParseTuple(args, "Op", &cap, &details)) return nullptr;
         auto* state = file_enumeration_handle(cap);
         if(!state) return nullptr;
         auto* owner = execution_handle(state->owner);
         if(!owner) return nullptr;
         auto hooks = execution_hooks(*owner, Py_None);
         CompiledExperiment::ExclusiveUse use(*state->enumeration.run);
-        auto result = native_work([&]() { return state->enumeration.next(hooks); });
+        auto& enumeration = state->enumeration;
+        auto result = native_work([&]() {
+            SignalCheck signals;
+            while(enumeration.next_index < enumeration.patterns.count) {
+                auto detail = enumeration.next(hooks, details);
+                if(detail) return detail;
+                signals();
+            }
+            return std::optional<FileEnumeration::Detail>{};
+        });
+        const auto& pattern = enumeration.patterns.selected;
         if(!result) Py_RETURN_NONE;
-        Object selected(PyTuple_New(result->pattern.selected.size())),
-                values(PyTuple_New(result->response.values.size())), probability(output_big(result->pattern.numerator));
-        for(size_t j = 0; j < result->pattern.selected.size(); j++)
+        Object selected(PyTuple_New(pattern.size())),
+                values(PyTuple_New(result->response.values.size())), probability(output_big(result->numerator));
+        for(size_t j = 0; j < pattern.size(); j++)
             PyTuple_SET_ITEM(selected.p, j,
-                    Py_BuildValue("(nn)", Py_ssize_t(result->pattern.selected[j].first),
-                            Py_ssize_t(result->pattern.selected[j].second)));
+                    Py_BuildValue("(nn)", Py_ssize_t(pattern[j].first), Py_ssize_t(pattern[j].second)));
         for(size_t j = 0; j < result->response.values.size(); j++)
             PyTuple_SET_ITEM(values.p, j,
                     result->response.values[j] ? output_scalar(*result->response.values[j]) : Py_NewRef(Py_None));
         return Py_BuildValue("{s:O,s:O,s:O,s:n,s:n}", "selected", selected.p, "response", values.p, "probability",
-                probability.p, "weight", Py_ssize_t(result->pattern.weight), "branches",
+                probability.p, "weight", Py_ssize_t(pattern.size()), "branches",
                 Py_ssize_t(result->response.branches));
     } catch(...) { return execution_error(); }
 }
@@ -57,10 +69,10 @@ PyObject* file_enumeration_state(PyObject*, PyObject* cap) {
         auto* state = file_enumeration_handle(cap);
         if(!state) return nullptr;
         const auto& enumeration = state->enumeration;
-        Object out(Py_BuildValue("{s:n,s:n,s:n}", "required_patterns", Py_ssize_t(enumeration.patterns.size()),
+        Object out(Py_BuildValue("{s:n,s:n,s:n}", "required_patterns", Py_ssize_t(enumeration.patterns.count),
                 "completed_patterns", Py_ssize_t(enumeration.next_index), "feedback_branches",
                 Py_ssize_t(enumeration.branches)));
-        phase_set(out.p, "denominator", output_big(enumeration.denominator));
+        phase_set(out.p, "denominator", output_big(enumeration.weights.denominator));
         return Py_NewRef(out.p);
     } catch(...) { return execution_error(); }
 }
@@ -71,19 +83,15 @@ PyObject* file_enumeration_totals(PyObject*, PyObject* cap) {
         const auto& enumeration = state->enumeration;
         CompiledExperiment::ExclusiveUse use(*enumeration.run);
         auto aggregate = native_work([&]() { return enumeration.aggregate(); });
-        Object totals(output_low_weight_aggregation(aggregate, enumeration.denominator, enumeration.missing)),
+        Object totals(output_low_weight_aggregation(aggregate, enumeration.weights.denominator, enumeration.missing)),
                 sectors(PyList_New(enumeration.sectors.size()));
         size_t j = 0;
         for(const auto& entry : enumeration.sectors) {
             auto weight = entry.first;
-            const auto& rows = entry.second;
-            auto values = native_work([&]() {
-                return aggregate_exact(
-                        rows, enumeration.denominator, enumeration.missing, enumeration.run->target_normalization);
-            });
-            Object summary(output_low_weight_aggregation(values, enumeration.denominator, enumeration.missing));
-            PyList_SET_ITEM(
-                    sectors.p, j++, Py_BuildValue("(nnO)", Py_ssize_t(weight), Py_ssize_t(rows.size()), summary.p));
+            auto values = native_work([&]() { return enumeration.aggregate(entry.second); });
+            Object summary(output_low_weight_aggregation(values, enumeration.weights.denominator, enumeration.missing));
+            PyList_SET_ITEM(sectors.p, j++,
+                    Py_BuildValue("(nnO)", Py_ssize_t(weight), Py_ssize_t(entry.second.count), summary.p));
         }
         return PyTuple_Pack(2, totals.p, sectors.p);
     } catch(...) { return execution_error(); }

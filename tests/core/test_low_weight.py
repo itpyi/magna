@@ -1,5 +1,6 @@
 """Exhaustive finite-support checks against analytic probabilities."""
 from tests.support.readout_target import ZERO_TARGET
+from itertools import product
 import json
 import math
 from pathlib import Path
@@ -95,6 +96,39 @@ class LowWeightTests(unittest.TestCase):
         self.assertEqual(r['status'],'complete',r)
         self.assertEqual(rational(r['totals']['exact']['error']),Fraction(1,10))
 
+    def test_wide_deterministic_decoder_input(self):
+        calls = []
+        registry = ControllerRegistry()
+        def decode(bits, config):
+            calls.append(tuple(bits))
+            return (bits[-1],)
+        registry.register('decode', decode, version='1')
+        # The noncommuting rotations keep these observations on the sampling network.
+        n = 65
+        lines = ['H 1', 'T 1', 'H 1', 'T 1', 'X_ERROR(1/3) 0', 'M ' + ' '.join(['0'] * n)]
+        lines.extend(f'DETECTOR rec[-{i}]' for i in range(1, n + 1))
+        inputs = ' '.join(f'det[-{i}]' for i in range(1, n + 1))
+        lines.extend([f'CONTROL[decode] {inputs} -> ctrl[0]', 'CX ctrl[0] 1'])
+        circuit = parse_circuit('\n'.join(lines), controllers=registry)
+        for sampler in ('affine_support', 'exact_marginal'):
+            with self.subTest(sampler=sampler):
+                calls.clear()
+                result = enumerate_errors(circuit, max_weight=1, task={'outputs': [1]},
+                    ideal_state=parse_circuit('I 0'), options={'history_sampler': sampler}, max_branches=1)
+                self.assertEqual(result['status'], 'complete', result['failures'])
+                self.assertEqual(result['feedback_branches'], 2)
+                self.assertEqual(calls, [(0,) * n, (1,) * n])
+
+    def test_random_decoder_input_still_obeys_width_limit(self):
+        registry = ControllerRegistry()
+        registry.register('decode', lambda bits, config: (bits[0] & bits[1],), version='1')
+        circuit = parse_circuit('H 0 1\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n'
+            'CONTROL[decode] det[-2] det[-1] -> ctrl[0]\nCX ctrl[0] 2', controllers=registry)
+        result = enumerate_errors(circuit, max_weight=0, task={'outputs': [2]},
+            ideal_state=parse_circuit('I 0'), max_record_bits=1)
+        self.assertEqual(result['status'], 'failed')
+        self.assertIn('max_record_bits', result['failures'][0]['message'])
+
     def test_failure_does_not_return_complete_estimates(self):
         r=self.evaluate('X_ERROR(1/10) 0\nX_ERROR(1/10) 0',2,max_patterns=3)
         self.assertEqual(r['status'],'failed');self.assertEqual(r['completed_patterns'],0)
@@ -112,6 +146,41 @@ class LowWeightTests(unittest.TestCase):
         patterns,denominator=native_testing.load().enumerate_noise_categories(categories,4,1)
         self.assertEqual(len(patterns),1)
         self.assertEqual(patterns[0][0],tuple((j,0) for j in range(200,204)))
+
+    def test_streamed_mixed_categories_match_cartesian_product(self):
+        categories = [(3, 0, 2), (0, 2, 1), (7, 1), (1, 0), (3, 0, 2), (0, 1), (9, 2, 4), (7,), (2**80 + 3, 1)]
+        groups = [(row, sum(row)) for row in categories]
+        for limit in range(len(groups) + 1):
+            expected = []
+            for choice in product(*(range(len(row)) for row in categories)):
+                selected = tuple((i, c - 1) for i, c in enumerate(choice) if c)
+                numerator = math.prod(row[c] for row, c in zip(categories, choice))
+                if numerator and len(selected) <= limit:
+                    expected.append((selected, numerator, len(selected)))
+            actual, denominator = native_testing.load().enumerate_noise_categories(
+                groups, limit, max(1, len(expected)))
+            self.assertEqual(actual, expected)
+            self.assertEqual(denominator, math.prod(map(sum, categories)))
+
+    def test_partial_totals_include_only_completed_patterns(self):
+        registry = ControllerRegistry()
+        def decode(bits, config):
+            if bits[0]:
+                raise ValueError('decoder failure')
+            return (0,)
+        registry.register('decode', decode, version='1')
+        circuit = parse_circuit('X_ERROR(1/5) 0 1 2\nM 0\nDETECTOR rec[-1]\n'
+            'CONTROL[decode] det[-1] -> ctrl[0]\nCX ctrl[0] 3', controllers=registry)
+        for details in (False, True):
+            result = enumerate_errors(circuit, task={'outputs': [3]}, ideal_state=parse_circuit('I 0'),
+                max_weight=1, include_patterns=details)
+            self.assertEqual(result['status'], 'failed')
+            self.assertIn('decoder failure', result['failures'][0]['message'])
+            self.assertEqual(result['completed_patterns'], 3)
+            self.assertIsNone(result['totals'])
+            self.assertEqual(rational(result['partial_totals']['exact']['covered_probability']), Fraction(96, 125))
+            if details:
+                self.assertEqual(len(result['patterns']), 3)
 
     def test_invalid_budgets_and_cli(self):
         for value in (-1,True,1.5,None):

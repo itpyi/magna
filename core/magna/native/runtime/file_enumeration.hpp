@@ -20,6 +20,12 @@ inline ExactHistoryResponse enumerate_histories(
         pending.pop_back();
         size_t index = 0;
         hooks.branch = [&](const StabilizerTerms& terms, size_t width) {
+            // A point support has no decision to replay and consumes no branch budget.
+            auto same_point = [&](const auto& term) {
+                return term.second.columns.empty() && term.second.base == terms.front().second.base;
+            };
+            if(!terms.empty() && std::all_of(terms.begin(), terms.end(), same_point))
+                return terms.front().second.base;
             if(index < path.size()) return path[index++];
             if(width > max_record_bits)
                 throw ResourceLimitError("decoder input has more unresolved record bits than enumeration allows",
@@ -57,68 +63,146 @@ inline ExactHistoryResponse enumerate_histories(
     }
     return result;
 }
-struct EnumeratedPattern {
-    NoisePattern pattern;
-    ExactHistoryResponse response;
+inline std::vector<NoiseChoices> noise_choices(const FileNoisePlan& noise) {
+    std::vector<NoiseChoices> sites;
+    sites.reserve(noise.categories.size());
+    for(const auto& law : noise.categories)
+        sites.push_back({law->occurrence.certain, law->nonzero});
+    return sites;
+}
+
+// Use the original common denominator, including for individual pattern details.
+// If a law occurs m times and at most k sites can fault, at least m-k copies
+// of its no-fault numerator divide every pattern. Only the rest vary per pattern.
+class PatternWeights {
+    struct Law {
+        Integer denominator{1}, absent;
+        std::vector<Integer> channels;
+        size_t copies = 0;
+        explicit Law(const FileNoiseCategory& law) {
+            for(const auto& p : law.probabilities)
+                denominator = integer_divmod(denominator, integer_gcd(denominator, p.d)).first * p.d;
+            absent = denominator;
+            for(const auto& p : law.probabilities) {
+                auto n = p.n * integer_divmod(denominator, p.d).first;
+                absent = absent - n;
+                channels.push_back(std::move(n));
+            }
+        }
+    };
+    std::vector<Law> laws;
+    std::vector<size_t> indices;
+    Integer residual{1};
+
+    // Each selected site cancels one known factor of the residual product.
+    // With many different rates this product can still be large. For a one-word
+    // factor, divide in place, carrying the remainder from one limb to the next.
+    static void cancel(Integer& value, const Integer& factor) {
+        if(factor.d.size() != 1) {
+            auto [quotient, remainder] = integer_divmod(value, factor);
+            if(!remainder.zero()) throw std::logic_error("inexact pattern weight");
+            value = std::move(quotient);
+            return;
+        }
+        uint32_t divisor = factor.d[0];
+        uint64_t remainder = 0;
+        for(size_t i = value.d.size(); i-- > 0;) {
+            uint64_t word = (remainder << 32) | value.d[i];
+            value.d[i] = uint32_t(word / divisor);
+            remainder = word % divisor;
+        }
+        if(remainder) throw std::logic_error("inexact pattern weight");
+        value.trim();
+    }
+    static Integer power(Integer base, size_t n) {
+        Integer result(1);
+        while(n) {
+            if(n & 1) result = result * base;
+            n >>= 1;
+            if(n) base = base * base;
+        }
+        return result;
+    }
+
+public:
+    Integer denominator{1}, common{1};
+    PatternWeights(const FileNoisePlan& noise, size_t max_weight) {
+        std::map<const FileNoiseCategory*, size_t> seen;
+        for(const auto& law : noise.categories) {
+            auto [it, added] = seen.try_emplace(law.get(), laws.size());
+            if(added) laws.emplace_back(*law);
+            indices.push_back(it->second);
+            laws[it->second].copies++;
+        }
+        for(const auto& law : laws) {
+            denominator = denominator * power(law.denominator, law.copies);
+            if(law.absent.zero()) continue;
+            auto variable = std::min(max_weight, law.copies);
+            common = common * power(law.absent, law.copies - variable);
+            residual = residual * power(law.absent, variable);
+        }
+    }
+    Integer weight(const NoisePattern& selected) const {
+        Integer numerator = residual;
+        for(auto [site, channel] : selected) {
+            const auto& law = laws[indices[site]];
+            if(!law.absent.zero()) cancel(numerator, law.absent);
+            numerator = numerator * law.channels[channel];
+        }
+        return numerator;
+    }
 };
+
+inline ExactHistoryResponse evaluate_pattern(CompiledExperiment& run, const NoisePattern& pattern,
+        const ExecutionHooks& hooks, size_t cap, size_t max_record_bits) {
+    run.context.check(run.limits);
+    FileNoiseDraw selected;
+    for(auto [category, channel] : pattern)
+        selected.selected.push_back(int64_t(run.noise.offsets.at(category) + channel));
+    return enumerate_histories(run, noise_actions(run.noise, selected), hooks, cap, max_record_bits);
+}
+
 struct FileEnumeration {
     std::shared_ptr<CompiledExperiment> run;
-    size_t cap = 0, max_record_bits = 0, next_index = 0, branches = 0;
-    Integer denominator{1};
-    std::vector<NoisePattern> patterns;
+    size_t cap, max_record_bits, next_index = 0, branches = 0;
+    NoisePatterns patterns;
+    PatternWeights weights;
     std::vector<bool> missing;
-    std::vector<WeightedExactRow> rows;
-    std::map<size_t, std::vector<WeightedExactRow>> sectors;
+    std::map<size_t, ExactSum> sectors;
     FileEnumeration(std::shared_ptr<CompiledExperiment> run, size_t max_weight, size_t max_patterns, size_t cap,
             size_t max_record_bits)
-        : run(std::move(run)), cap(cap), max_record_bits(max_record_bits) {
+        : run(std::move(run)), cap(cap), max_record_bits(max_record_bits),
+          patterns(noise_choices(this->run->noise), max_weight, max_patterns), weights(this->run->noise, max_weight) {
         if(!cap || cap > 1000000 || !max_record_bits || max_record_bits > 1000000)
             throw std::invalid_argument("invalid record enumeration budget");
-        std::vector<std::vector<Integer>> units;
-        for(const auto& law : this->run->noise.categories) {
-            const auto& category = law->probabilities;
-            Integer d(1);
-            for(const auto& p : category) d = integer_divmod(d, integer_gcd(d, p.d)).first * p.d;
-            std::vector<Integer> values{d};
-            for(const auto& p : category) {
-                auto n = p.n * integer_divmod(d, p.d).first;
-                values[0] = values[0] - n;
-                values.push_back(std::move(n));
-            }
-            denominator = denominator * d;
-            units.push_back(std::move(values));
-        }
-        patterns = enumerate_noise(units, max_weight, max_patterns);
-        const auto& task = this->run->task;
         missing = {false, false, !this->run->source.target};
-        missing.resize(3 + task.boundaries.observables.size(), false);
+        missing.resize(3 + this->run->task.boundaries.observables.size(), false);
     }
-    std::optional<EnumeratedPattern> next(const ExecutionHooks& hooks) {
-        if(next_index == patterns.size()) return {};
-        run->context.check(run->limits);
-        const auto& pattern = patterns[next_index];
-        FileNoiseDraw selected;
-        for(const auto& [category, channel] : pattern.selected)
-            selected.selected.push_back(int64_t(run->noise.offsets.at(category) + channel));
-        auto response = enumerate_histories(*run, noise_actions(run->noise, selected), hooks, cap, max_record_bits);
-        WeightedExactRow row;
-        row.probability = pattern.numerator;
-        for(size_t j = 0; j < response.values.size(); j++) {
+    struct Detail {
+        Integer numerator;
+        ExactHistoryResponse response;
+    };
+    std::optional<Detail> next(const ExecutionHooks& hooks, bool details) {
+        if(!patterns.next()) throw std::logic_error("pattern count mismatch");
+        const auto& pattern = patterns.selected;
+        auto response = evaluate_pattern(*run, pattern, hooks, cap, max_record_bits);
+        for(size_t j = 0; j < response.values.size(); j++)
             if(response.values[j].has_value() == missing.at(j))
                 throw std::runtime_error("inconsistent exact row columns");
-            row.values.push_back(response.values[j].value_or(Scalar()));
-        }
-        rows.push_back(row);
-        sectors[pattern.weight].push_back(std::move(row));
+        auto weight = weights.weight(pattern);
+        sectors.try_emplace(pattern.size(), missing.size()).first->second.add(weight, response.values);
         branches += response.branches;
         next_index++;
-        return EnumeratedPattern{pattern, std::move(response)};
+        if(!details) return {};
+        return Detail{weight * weights.common, std::move(response)};
+    }
+    ExactAggregation aggregate(const ExactSum& sum) const {
+        return aggregate_exact(sum, weights.common, weights.denominator, missing, run->target_normalization);
     }
     ExactAggregation aggregate() const {
-        if(!rows.empty()) return aggregate_exact(rows, denominator, missing, run->target_normalization);
-        std::vector<Scalar> zero(missing.size());
-        zero[0] = Scalar(1);
-        return aggregate_exact({{Integer(), std::move(zero)}}, denominator, missing, run->target_normalization);
+        ExactSum total(missing.size());
+        for(const auto& entry : sectors) total.merge(entry.second);
+        return aggregate(total);
     }
 };
 } // namespace magic_native
