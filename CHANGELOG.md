@@ -13,6 +13,7 @@ Notable changes to magna, newest first.
   of supported tasks on an NVIDIA GPU. Install it with `pip install ".[cuda12]"`.
 - The README explains how to cite magna.
 - The README lists papers that use magna and related software.
+- The README explains how to choose between `main` and a tagged release and how to cite the exact commit.
 
 ### Changed
 
