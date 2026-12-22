@@ -73,14 +73,31 @@ struct PhaseDatabase {
         entries.emplace(std::move(entry.core), std::move(entry.terms));
     }
 };
+// Clifford difference from a prepared fixed-domain reference. Coefficients use
+// omega powers; signs are the coefficient-four part in the original coordinates.
+struct PhaseIncrement {
+    Bits signs;
+    PhaseTerms parities;
+};
 // One homogeneous contraction map for an unconstrained character expansion.
 // It is independent of entry signs and actual affine boundary offsets. No
 // per-entry matrices, assignment table or sampling-prefix objects are stored.
 struct PhaseContraction {
     size_t dimension = 0;
-    std::vector<Bits> rows, change, columns, axes;
+    std::vector<Bits> rows, change, dual, columns, axes;
+    Bits isolated;
     Quadratic reference, pulled_reference;
     CliffordContraction clifford;
+    Bits isolated_hidden(const Quadratic& q) const {
+        Bits coupled, hidden;
+        for(size_t j = 0; j < dimension; j++) {
+            if(!q.upper[j].empty() || (q.linear[j] & 1)) coupled.set(j);
+            coupled |= q.upper[j];
+        }
+        for(size_t j = 0; j < dimension; j++)
+            if(columns[j].empty() && !coupled.bit(j)) hidden.set(j);
+        return hidden;
+    }
     bool matches(const PhaseTensor& tensor) const {
         if(tensor.n != dimension || tensor.boundary.size() != rows.size()) return false;
         for(size_t j = 0; j < rows.size(); j++)
@@ -262,6 +279,7 @@ inline void prepare_phase_contraction(
     if(!reserve(width, n) || !reserve(n, width) || !reserve(n, width) || !reserve(n, width) || !reserve(n, width) ||
             !reserve(resource.quotient.axes.size(), n) || !reserve(n, 512))
         return;
+    if(!reserve(n, n) || !reserve(1, n)) return; // Retained dual map and isolated variables.
     for(int j = 0; j < 20; j++)
         if(!reserve(n, n)) return; // Basis, elimination steps and temporaries.
     auto plan = std::make_shared<PhaseContraction>();
@@ -273,11 +291,12 @@ inline void prepare_phase_contraction(
     auto columns = transpose(plan->rows, n);
     plan->change = column_change(columns);
     for(const auto& v : plan->change) plan->columns.push_back(xors(columns, v));
-    auto dual = transpose(plan->change, n);
-    for(const auto& axis : resource.quotient.axes) plan->axes.push_back(xors(dual, axis));
+    plan->dual = transpose(plan->change, n);
+    for(const auto& axis : resource.quotient.axes) plan->axes.push_back(xors(plan->dual, axis));
     plan->reference = {0, resource.quotient.linear, resource.quotient.upper};
     plan->pulled_reference = restrict_q(plan->reference.linear, plan->reference.upper, {}, plan->change);
     plan->clifford = CliffordContraction(plan->columns, plan->pulled_reference);
+    plan->isolated = plan->isolated_hidden(plan->pulled_reference);
     resource.contraction = std::move(plan);
 }
 // Pull a product of exact one-/two-T decompositions back to the resource
@@ -539,35 +558,43 @@ inline PhaseResource phase_resource(
     return phase_resource(t, phase_quotient(t), limits, database);
 }
 inline std::vector<std::pair<Scalar, Ket>> phase_states(
-        const PhaseTensor& t, const PhaseResource& d, Workspace& ws, const PhaseLimits& limits) {
+        const PhaseTensor& t, const PhaseResource& d, Workspace& ws, const PhaseLimits& limits,
+        const PhaseIncrement* increment = nullptr) {
     std::vector<std::pair<Scalar, Ket>> states;
     if(t.zero) return states;
     std::vector<Bits> rows;
     Bits base;
-    if(d.contraction && d.contraction->matches(t)) {
+    // A fixed-domain caller supplies the difference from this exact prepared
+    // resource and preserves the boundary rows. General queries still match it.
+    if(d.contraction && (increment || d.contraction->matches(t))) {
         const auto& plan = *d.contraction;
-        // The actual Clifford update can change the quadratic polar form.
-        // Pull it back once per query, then transport each character as a sign.
-        auto quadratic = plan.pullback(d.quotient.linear, d.quotient.upper);
+        assert(plan.matches(t));
         const CliffordContraction* contraction = &plan.clifford;
         CliffordContraction updated;
-        if(!contraction->matches(quadratic)) {
-            updated = CliffordContraction(plan.columns, quadratic);
-            contraction = &updated;
-        }
-        // An isolated hidden variable sums to zero when its linear sign is
-        // negative. Test these exact cancellations before copying entry tensors.
-        // Surviving entries share the compiled elimination and update its RHS.
-        Bits coupled, isolated, required;
-        for(size_t j = 0; j < t.n; j++) {
-            if(!quadratic.upper[j].empty() || (quadratic.linear[j] & 1)) coupled.set(j);
-            coupled |= quadratic.upper[j];
-        }
-        for(size_t j = 0; j < t.n; j++)
-            if(plan.columns[j].empty() && !coupled.bit(j)) {
-                isolated.set(j);
-                if(quadratic.linear[j] == 2) required.set(j);
+        Bits updated_isolated;
+        std::vector<int> linear;
+        if(increment && std::all_of(increment->parities.begin(), increment->parities.end(),
+                [](const auto& term) { return mod8(term.second) == 4; })) {
+            // Signs leave the polar form and elimination pivots unchanged.
+            Bits signs = increment->signs;
+            for(const auto& term : increment->parities) signs ^= term.first;
+            linear = plan.pulled_reference.linear;
+            xors(plan.dual, signs).each([&](size_t j) { linear[j] ^= 2; });
+        } else {
+            // General Clifford terms can cancel in aggregate. Pull back the
+            // quadratic already formed by the caller once for all entries.
+            auto quadratic = plan.pullback(d.quotient.linear, d.quotient.upper);
+            if(!contraction->matches(quadratic)) {
+                updated = CliffordContraction(plan.columns, quadratic);
+                contraction = &updated;
+                updated_isolated = plan.isolated_hidden(quadratic);
             }
+            linear = std::move(quadratic.linear);
+        }
+        // An isolated hidden variable with a negative sign sums to zero.
+        const auto& isolated = contraction == &updated ? updated_isolated : plan.isolated;
+        Bits required;
+        isolated.each([&](size_t j) { if(linear[j] == 2) required.set(j); });
         for(size_t j = 0; j < t.boundary.size(); j++)
             if(t.boundary[j].second) base.set(j);
         for(const auto& entry : resource_entries(d)) {
@@ -575,9 +602,9 @@ inline std::vector<std::pair<Scalar, Ket>> phase_states(
             for(const auto& [mask, coefficient] : entry.parities)
                 if(mod4(coefficient) == 2) character ^= xors(plan.axes, mask);
             if((character & isolated) != required) continue;
-            auto linear = quadratic.linear;
-            for(auto j : character.indices()) linear[j] = mod4(linear[j] + 2);
-            auto k = contraction->evaluate(t.boundary.size(), base, std::move(linear), t.power, t.constant);
+            auto entry_linear = linear;
+            for(auto j : character.indices()) entry_linear[j] = mod4(entry_linear[j] + 2);
+            auto k = contraction->evaluate(t.boundary.size(), base, std::move(entry_linear), t.power, t.constant);
             if(!k.zero) {
                 states.push_back({entry.coefficient, std::move(k)});
                 phase_check_terms(states.size(), limits);

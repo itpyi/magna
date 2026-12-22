@@ -317,15 +317,19 @@ struct CompiledNetwork {
         auto shift = event_support->solve(rhs);
         result.resource = certificate.reference;
         auto& q = result.resource.quotient;
+        PhaseIncrement increment;
         for(size_t j = 0; j < tensor.n; j++)
-            q.linear[j] = mod4(q.linear[j] + 2 * maps->event_polar[j].parity_and(shift));
+            if(maps->event_polar[j].parity_and(shift)) {
+                q.linear[j] ^= 2;
+                increment.signs.set(j);
+            }
         tensor.constant = mod8(tensor.constant + phase_constant +
                 2 * qvalue(shift, traced.clifford.linear, traced.clifford.upper) +
                 4 * (boundary.x.parity_and(frame.z) ^ boundary.z.parity_and(frame.x)));
         for(size_t j = 0; j < tensor.boundary.size(); j++)
             tensor.boundary[j].second ^=
                     traced.clifford.boundary[j].first.parity_and(shift) ^ boundary.keep[j].parity_and(frame.x);
-        PhaseTerms increments;
+        auto& increments = increment.parities;
         for(size_t j = 0; j < magic.size(); j++) {
             int actual = common && j < common->exponents.size()
                     ? common->exponents[j]
@@ -345,7 +349,7 @@ struct CompiledNetwork {
             if(ket) increments.push_back({maps->ket_reduced[j], ket});
         }
         phase_add_even(q.linear, q.upper, increments);
-        result.terms = phase_states(tensor, result.resource, ws, limits);
+        result.terms = phase_states(tensor, result.resource, ws, limits, &increment);
         result.resource.constructive_terms = result.terms.size();
         diagnostics.expanded_entries = resource_entries(result.resource).size();
         return result;
@@ -413,8 +417,9 @@ struct NetworkPayload {
     size_t contraction(const std::shared_ptr<const PhaseContraction>& plan) {
         if(!plan || !shared.insert(plan.get()).second) return 0;
         const auto& c = plan->clifford;
-        size_t n = rows(plan->rows) + rows(plan->change) + rows(plan->columns) + rows(plan->axes) +
-                quadratic(plan->reference) + quadratic(plan->pulled_reference) + 4 * c.parity.size() +
+        size_t n = rows(plan->rows) + rows(plan->change) + rows(plan->dual) + bits(plan->isolated) +
+                rows(plan->columns) + rows(plan->axes) + quadratic(plan->reference) +
+                quadratic(plan->pulled_reference) + 4 * c.parity.size() +
                 rows(c.input_upper) + rows(c.columns) + rows(c.upper) + 8 * c.keep.size();
         for(const auto& step : c.steps) n += 17 + bits(step.support) + bits(step.neighbors) + bits(step.column);
         return n;

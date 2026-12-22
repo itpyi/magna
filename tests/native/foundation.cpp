@@ -111,6 +111,66 @@ void check_transported_phase(const PhaseTensor& tensor, const ResourceCertificat
         require(std::abs(actual[j] - expected[j]) < 1e-11,
                 "incremental quotient and boundary transport against independent finite sum");
 }
+// Compare incremental fixed-domain transport with the full quadratic
+// pullback, including changed polar forms, interference zeros and wide bitsets.
+void check_phase_increments() {
+    Workspace ws;
+    PhaseLimits limits;
+    for(size_t n : {size_t(2), size_t(5), size_t(65)})
+        for(size_t width : {size_t(0), size_t(2), size_t(4)}) {
+            PhaseTensor base;
+            base.n = n;
+            base.linear.resize(n);
+            base.upper.resize(n);
+            base.terms = {{Bits::unit(0), 1}, {Bits::unit(n - 1), 3}};
+            base.power = -int64_t(n);
+            for(size_t j = 0; j < width; j++)
+                base.boundary.push_back({Bits::unit(j % n) ^ Bits::unit(n - 1), int(j & 1)});
+            auto reference = phase_resource(base, limits);
+            require(bool(reference.contraction), "increment test prepares contraction");
+            for(size_t sample = 0; sample < 32; sample++) {
+                PhaseIncrement delta;
+                if(sample & 1) delta.signs.set(n - 1);
+                if(sample & 2) delta.signs.set(0);
+                if(sample & 4) delta.parities.push_back({Bits::ones(n), 4});
+                if(sample & 8) delta.parities.push_back({Bits::unit(0) ^ Bits::unit(n - 1), 2});
+                if(sample & 16) delta.parities.push_back({Bits::unit(n / 2), 6});
+                auto actual = base;
+                actual.constant = int(sample % 8);
+                for(size_t j = 0; j < width; j++) actual.boundary[j].second ^= (sample >> j) & 1;
+                auto resource = reference;
+                delta.signs.each([&](size_t j) {
+                    resource.quotient.linear[j] ^= 2;
+                    actual.linear[j] ^= 2;
+                });
+                phase_add_even(resource.quotient.linear, resource.quotient.upper, delta.parities);
+                actual.terms.insert(actual.terms.end(), delta.parities.begin(), delta.parities.end());
+                auto incremental = phase_states(actual, resource, ws, limits, &delta);
+                auto full = phase_states(actual, resource, ws, limits);
+                require(incremental.size() == full.size(), "increment preserves exact zero terms");
+                if(n > 2 && width == 0 && sample == 4)
+                    require(incremental.empty(), "negative isolated sign cancels every entry");
+                for(size_t j = 0; j < full.size(); j++) {
+                    const auto& [a, k] = incremental[j];
+                    const auto& [b, h] = full[j];
+                    require(a.c == b.c && a.power == b.power && k.width == h.width && k.base == h.base &&
+                                    k.columns == h.columns && k.linear == h.linear && k.upper == h.upper &&
+                                    k.phase == h.phase && k.power == h.power && k.zero == h.zero,
+                            "increment exactly matches full quadratic pullback");
+                }
+                if(n <= 5) {
+                    auto expected = finite_phase_sum(actual);
+                    std::vector<std::complex<double>> sum(expected.size());
+                    for(const auto& [coefficient, state] : incremental) {
+                        auto values = dense(state);
+                        for(size_t j = 0; j < sum.size(); j++) sum[j] += scalar_value(coefficient) * values[j];
+                    }
+                    for(size_t j = 0; j < sum.size(); j++)
+                        require(std::abs(sum[j] - expected[j]) < 1e-11, "increment agrees with direct finite sum");
+                }
+            }
+        }
+}
 // Uncompressed seven-parity expansion and all-pairs check: an independent
 // analysis schedule against which to test the compiler's span/prefix reuse.
 std::pair<bool, std::vector<Bits>> full_axis_sector(const CompilerIR& ir, const std::vector<Bits>& rows) {
@@ -869,6 +929,7 @@ void check_incremental_history_session() {
     }
 }
 int main() {
+    check_phase_increments();
     {
         // Embed a small independently enumerable quadratic form across word
         // boundaries. Other coordinates have explicit one-variable Gauss sums.

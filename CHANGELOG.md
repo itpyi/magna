@@ -17,6 +17,7 @@ Notable changes to magna, newest first.
 
 ### Changed
 
+- CPU sampling is faster when faults or feedback change only the signs of phase terms.
 - `run` samples faster, most of all for tasks without decoder calls in which many draws have the same faults.
   A compiled task keeps up to about 16 MiB of evaluated draws for this.
 - Exact enumeration is faster and uses less memory, most of all in large circuits
