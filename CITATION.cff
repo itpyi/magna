@@ -1,0 +1,18 @@
+cff-version: 1.2.0
+message: "If you use magna in your research, please cite the paper that introduces it."
+title: "magna: Magic-state-factory Assessment via Global Network Algebra"
+authors:
+  - name: "magna contributors"
+repository-code: "https://github.com/Qosmos-Technology/magna"
+license: MPL-2.0
+preferred-citation:
+  type: generic
+  title: "Magna: simulating magic state factories as cheaply as Clifford circuits"
+  authors:
+    - given-names: Yifei
+      family-names: Wang
+    - given-names: Yingfei
+      family-names: Gu
+  year: 2026
+  notes: "arXiv:2610.22315 [quant-ph]"
+  url: "https://arxiv.org/abs/2610.22315"
