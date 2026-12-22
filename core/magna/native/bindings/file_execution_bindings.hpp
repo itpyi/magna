@@ -263,6 +263,107 @@ struct SignalCheck {
         if(PyErr_CheckSignals() < 0) throw PendingPythonError();
     }
 };
+// The values of getrandbits(64) on an exact random.Random, generated without calling Python.
+// CPython's Random is MT19937, and getrandbits(64) joins two outputs, the first as the low word.
+// The stream starts from the object's state, and store() writes the advanced state back,
+// so the object ends where the same number of getrandbits(64) calls would leave it.
+struct PythonRandomStream {
+    static constexpr size_t N = 624, M = 397;
+    PyObject* owner;
+    PyObject* gauss = nullptr;
+    std::array<uint32_t, N> mt{};
+    size_t index = N;
+    bool native = false;
+    explicit PythonRandomStream(PyObject* rng) : owner(rng) {
+        Object module(PyImport_ImportModule("random"));
+        Object type(PyObject_GetAttrString(module.p, "Random"));
+        if(Py_TYPE(rng) != reinterpret_cast<PyTypeObject*>(type.p)) return;
+        Object state(PyObject_CallMethod(rng, "getstate", nullptr));
+        if(!PyTuple_Check(state.p) || PyTuple_GET_SIZE(state.p) != 3) return;
+        auto* version = PyTuple_GET_ITEM(state.p, 0);
+        auto* words = PyTuple_GET_ITEM(state.p, 1);
+        if(!PyLong_Check(version) || PyLong_AsLong(version) != 3 || !PyTuple_Check(words) ||
+                PyTuple_GET_SIZE(words) != Py_ssize_t(N + 1)) {
+            PyErr_Clear();
+            return;
+        }
+        for(size_t j = 0; j < N; j++) {
+            auto value = PyLong_AsUnsignedLong(PyTuple_GET_ITEM(words, j));
+            if(PyErr_Occurred() || value > 0xffffffffUL) {
+                PyErr_Clear();
+                return;
+            }
+            mt[j] = uint32_t(value);
+        }
+        auto position = PyLong_AsSsize_t(PyTuple_GET_ITEM(words, N));
+        if(PyErr_Occurred() || position < 0 || position > Py_ssize_t(N)) {
+            PyErr_Clear();
+            return;
+        }
+        index = size_t(position);
+        gauss = Py_NewRef(PyTuple_GET_ITEM(state.p, 2));
+        native = true;
+    }
+    ~PythonRandomStream() { Py_XDECREF(gauss); }
+    PythonRandomStream(const PythonRandomStream&) = delete;
+    PythonRandomStream& operator=(const PythonRandomStream&) = delete;
+    uint32_t next32() {
+        if(index >= N) {
+            for(size_t k = 0; k < N; k++) {
+                uint32_t y = (mt[k] & 0x80000000U) | (mt[(k + 1) % N] & 0x7fffffffU);
+                mt[k] = mt[(k + M) % N] ^ (y >> 1) ^ ((y & 1) ? 0x9908b0dfU : 0U);
+            }
+            index = 0;
+        }
+        uint32_t y = mt[index++];
+        y ^= y >> 11;
+        y ^= (y << 7) & 0x9d2c5680U;
+        y ^= (y << 15) & 0xefc60000U;
+        y ^= y >> 18;
+        return y;
+    }
+    uint64_t next64() {
+        uint64_t low = next32();
+        return low | uint64_t(next32()) << 32;
+    }
+    // Writes the state back. A Python error raised earlier is kept, and one raised here is reported only without it.
+    bool store() {
+#if PY_VERSION_HEX >= 0x030C0000
+        PyObject* pending = PyErr_GetRaisedException();
+#else
+        PyObject *type, *value, *traceback;
+        PyErr_Fetch(&type, &value, &traceback);
+        PyObject* pending = type;
+#endif
+        bool stored = false;
+        if(PyObject* words = PyTuple_New(Py_ssize_t(N + 1))) {
+            bool filled = true;
+            for(size_t j = 0; j <= N && filled; j++) {
+                auto* item = j < N ? PyLong_FromUnsignedLong(mt[j]) : PyLong_FromSize_t(index);
+                filled = item;
+                if(item) PyTuple_SET_ITEM(words, Py_ssize_t(j), item);
+            }
+            if(filled)
+                if(PyObject* state = Py_BuildValue("(iOO)", 3, words, gauss)) {
+                    if(PyObject* result = PyObject_CallMethod(owner, "setstate", "(O)", state)) {
+                        stored = true;
+                        Py_DECREF(result);
+                    }
+                    Py_DECREF(state);
+                }
+            Py_DECREF(words);
+        }
+        if(pending) {
+            PyErr_Clear();
+#if PY_VERSION_HEX >= 0x030C0000
+            PyErr_SetRaisedException(pending);
+#else
+            PyErr_Restore(type, value, traceback);
+#endif
+        }
+        return stored;
+    }
+};
 ExecutionHooks execution_hooks(FileExecutionBinding& owner, PyObject* rng) {
     ExecutionHooks hooks;
     hooks.seed = [rng]() {
@@ -342,14 +443,22 @@ PyObject* advance_file_batch(PyObject*, PyObject* args) {
         auto count = natural(raw_count);
         auto hooks = execution_hooks(*owner, rng);
         CompiledExperiment::ExclusiveUse use(*owner->run);
-        native_work([&]() {
-            SignalCheck signals;
-            for(size_t j = 0; j < count; j++) {
-                batch->add(owner->run->sample(hooks));
-                signals();
-            }
-            return 0;
-        });
+        PythonRandomStream stream(rng);
+        if(stream.native) hooks.seed = [&stream]() { return stream.next64(); };
+        try {
+            native_work([&]() {
+                SignalCheck signals;
+                for(size_t j = 0; j < count; j++) {
+                    batch->add(owner->run->sample(hooks));
+                    signals();
+                }
+                return 0;
+            });
+        } catch(...) {
+            if(stream.native) stream.store();
+            throw;
+        }
+        if(stream.native && !stream.store()) return nullptr;
         return PyLong_FromSize_t(batch->count());
     } catch(...) { return execution_error(); }
 }

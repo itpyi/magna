@@ -3,6 +3,39 @@
 #include "scalar.hpp"
 
 namespace magic_native {
+// The std::mt19937_64 sequence of a seed. Each draw seeds a new generator and reads few words,
+// so the state is seeded only as far as the words read need, and regenerated eight words at a time
+// without the per-word index arithmetic of the incremental form.
+class Mt19937_64 {
+    static constexpr size_t n = 312, m = 156, chunk = 8;
+    std::array<uint64_t, n> x;
+    std::array<uint64_t, chunk> out;
+    size_t next = 0, read = chunk, seeded = 1;
+    void refill() {
+        // Word a reads words a + 1 and a + m of the previous pass, so seed past both.
+        for(size_t end = std::min(n, next + chunk + m + 1); seeded < end; seeded++)
+            x[seeded] = 6364136223846793005ULL * (x[seeded - 1] ^ (x[seeded - 1] >> 62)) + seeded;
+        for(size_t c = 0; c < chunk; c++) {
+            size_t a = next + c, j = a + 1 == n ? 0 : a + 1, k = a >= m ? a - m : a + m;
+            uint64_t y = (x[a] & 0xFFFFFFFF80000000ULL) | (x[j] & 0x7FFFFFFFULL);
+            uint64_t z = x[a] = x[k] ^ (y >> 1) ^ ((y & 1) ? 0xB5026F5AA96619E9ULL : 0);
+            z ^= (z >> 29) & 0x5555555555555555ULL;
+            z ^= (z << 17) & 0x71D67FFFEDA60000ULL;
+            z ^= (z << 37) & 0xFFF7EEE000000000ULL;
+            out[c] = z ^ (z >> 43);
+        }
+        next = next + chunk == n ? 0 : next + chunk;
+        read = 0;
+    }
+
+public:
+    using result_type = uint64_t;
+    explicit Mt19937_64(uint64_t seed) { x[0] = seed; }
+    uint64_t operator()() {
+        if(read == chunk) refill();
+        return out[read++];
+    }
+};
 struct RationalCoin {
     uint64_t threshold = 0;
     bool certain = false;

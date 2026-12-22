@@ -75,6 +75,7 @@ PyMethodDef methods[] = {
         {"certificate_cache_info", certificate_cache_info, METH_O, "Certificate cache counters."},
         {"certificate_cache_keys", certificate_cache_keys, METH_O, "Certificate cache keys, all and with probability."},
         {"certificate_cache_clear", certificate_cache_clear, METH_O, "Empty a certificate cache."},
+        {"frame_table", frame_table, METH_VARARGS, "Set the frame table budget; return its bytes and values."},
         {nullptr, nullptr, 0, nullptr}};
 PyModuleDef module = {
         PyModuleDef_HEAD_INIT, "_native_testing", nullptr, -1, methods, nullptr, nullptr, nullptr, nullptr};

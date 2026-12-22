@@ -48,11 +48,14 @@ inline HistoryContribution history_contribution(const Scalar& mass,
         result.weight = scaled_real_ratio(*n, *d);
     }
     result.noise_weight = result.weight;
+    // scaled_real_ratio rounds the exact real ratio, so a unit weight needs no multiplication.
+    const bool unit = weight.n == weight.d;
     for(const auto& value : numerators) {
         std::optional<ScientificValue> ratio;
         if(value) {
             if(value->zero()) ratio = ScientificValue{0, 0};
             else if(value->power == mass.power && value->c == mass.c) ratio = result.weight;
+            else if(unit) ratio = scaled_real_ratio(*value, mass);
             else {
                 prepare();
                 ratio = scaled_real_ratio(*value * (*n), mass * (*d));
@@ -135,6 +138,9 @@ struct ScientificAccumulator {
     std::vector<std::optional<int64_t>> top;
     std::vector<int64_t> scales;
     FileStatistics stats;
+    // Storage reused by add(); it carries nothing from one row to the next.
+    std::vector<std::optional<int64_t>> next_top;
+    std::vector<int64_t> next_scales;
     static long double rescale(long double value, int64_t shift) {
         return shift < std::numeric_limits<int>::min() ? 0 : std::ldexp(value, int(shift));
     }
@@ -145,8 +151,9 @@ struct ScientificAccumulator {
         if(!row[0]) throw std::invalid_argument("acceptance contribution required");
         for(size_t j = 2; j < row.size(); j++)
             if(!row[j]) throw std::invalid_argument("moment contribution required");
-        auto next_top = count ? top : std::vector<std::optional<int64_t>>(row.size());
-        std::vector<int64_t> next_scales(row.size(), 0);
+        if(count) next_top.assign(top.begin(), top.end());
+        else next_top.assign(row.size(), std::nullopt);
+        next_scales.assign(row.size(), 0);
         for(size_t j = 0; j < row.size(); j++) {
             if(row[j] && row[j]->first)
                 next_top[j] = next_top[j] ? std::max(*next_top[j], row[j]->second) : row[j]->second;
@@ -179,8 +186,8 @@ struct ScientificAccumulator {
             }
         }
         stats.add(value);
-        top = std::move(next_top);
-        scales = std::move(next_scales);
+        top.swap(next_top);
+        scales.swap(next_scales);
         count++;
     }
     ScientificSummary summary() const {

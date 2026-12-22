@@ -46,6 +46,11 @@ Each `sample(rng)` call:
 
 Faults and decisions change the Pauli assignment of a prepared network, never its structure,
 so the decompositions built during preparation are reused by every draw.
+When no measurement bits are sampled, a draw's masses depend only on these Pauli assignments.
+A compiled task then keeps the masses of evaluated draws, up to about 16 MiB,
+and a later draw with the same assignments reuses them instead of contracting the networks again.
+A reused draw counts the same queries as its evaluation did, so `max_queries` and the reported
+query count do not depend on what the task has kept.
 Exact enumeration runs the same steps for every low-weight fault pattern and every decoder
 history it can reach, and sums the masses instead of averaging them.
 Both keep draws with zero acceptance, and both use the same target overlap.

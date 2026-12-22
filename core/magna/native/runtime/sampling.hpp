@@ -14,7 +14,7 @@ inline Scalar file_integer_scalar(const Integer& value) {
     return s;
 }
 
-inline bool file_exact_bernoulli(const Scalar& numerator, const Scalar& denominator, std::mt19937_64& rng) {
+template <class Rng> bool file_exact_bernoulli(const Scalar& numerator, const Scalar& denominator, Rng& rng) {
     const Scalar minus_one(-1);
     if(real_sign(denominator) <= 0 || real_sign(numerator) < 0 || real_sign(denominator + numerator * minus_one) < 0)
         throw std::invalid_argument("invalid exact Bernoulli probability");
@@ -38,7 +38,7 @@ inline Bits sample_boundary(const std::vector<std::pair<Scalar, Ket>>& terms, si
         Scalar* selected_mass = nullptr) {
     Bits word;
     Workspace ws;
-    std::mt19937_64 rng(seed);
+    Mt19937_64 rng(seed);
     Scalar total = boundary_sum(terms, {}, {}, ws);
     if(real_sign(total) <= 0) throw std::invalid_argument("cannot sample zero or negative marginal");
     // Most retained decoder information is an affine mixture. Recognizing

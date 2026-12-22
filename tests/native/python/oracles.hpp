@@ -642,6 +642,22 @@ PyObject* phase_database_test(PyObject*, PyObject* arg) {
         return PyLong_FromSize_t(phase_database(arg).entries.size());
     } catch(...) { return error(); }
 }
+// From runtime/file_execution.hpp. A budget of None leaves it unchanged.
+PyObject* frame_table(PyObject*, PyObject* args) {
+    try {
+        PyObject *cap, *raw;
+        if(!PyArg_ParseTuple(args, "OO", &cap, &raw)) return nullptr;
+        auto* owner = execution_handle(cap);
+        if(!owner) return nullptr;
+        CompiledExperiment::ExclusiveUse use(*owner->run);
+        auto& table = owner->run->frames;
+        if(raw != Py_None) table.budget = natural(raw);
+        size_t values = 0;
+        for(const auto& [hash, bucket] : table.entries)
+            for(const auto& entry : bucket) values += size_t(bool(entry.complete)) + entry.targets.size();
+        return Py_BuildValue("(nn)", Py_ssize_t(table.bytes), Py_ssize_t(values));
+    } catch(...) { return execution_error(); }
+}
 // From bindings/file_execution_bindings.hpp.
 PyObject* get_file_execution_boundary(PyObject*, PyObject* args) {
     try {
