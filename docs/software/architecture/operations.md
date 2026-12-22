@@ -96,5 +96,5 @@ or the check of the reached gate.
 exact event queries for packed fault assignments (`rows`, `pack`, `query`, `totals`,
 `prepare_queries`). Invalid record names or Pauli effects that do not commute with the
 requested rows raise `ValueError`; an exceeded limit raises `ResourceLimit`.
-For automatic noise draws, importance weights and prepared task reports, use the
+For automatic fault draws, importance weights and prepared task reports, use the
 [file interface](../api.md#file-interface) instead.

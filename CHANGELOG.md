@@ -12,9 +12,15 @@ Notable changes to magna, newest first.
 - An experimental CUDA sampler, `magna.cuda_sampler.CudaSampler`, runs physical and importance sampling
   of supported tasks on an NVIDIA GPU. Install it with `pip install ".[cuda12]"`.
 - The README explains how to cite magna.
+- The README lists papers that use magna and related software.
+- The README explains how to choose between `main` and a tagged release and how to cite the exact commit.
 
 ### Changed
 
+- `run` samples faster, most of all for tasks without decoder calls in which many draws have the same faults.
+  A compiled task keeps up to about 16 MiB of evaluated draws for this.
+- Exact enumeration is faster and uses less memory, most of all in large circuits
+  whose noise channels share a few error rates.
 - Python decoder functions are called with less overhead, so sampling with a fast decoder is faster.
 - Each draw repeats less of the work fixed by the circuit, so sampling is faster,
   most of all when decoders read many measurement records.
@@ -22,9 +28,13 @@ Notable changes to magna, newest first.
 
 ### Fixed
 
+- Exact enumeration accepts decoder inputs wider than `max_record_bits`
+  when the sampling network has already identified a unique input.
 - The ideal-state fingerprint in results no longer depends on where the target file is stored,
   so the same task run from two directories reports the same fingerprints.
   Ideal-state fingerprint values differ from those reported by earlier versions.
+- The README, the user manual and the installation instructions link to magna's new home,
+  [Qosmos-Technology/magna](https://github.com/Qosmos-Technology/magna). The old link to the user manual was broken.
 
 ## 0.2.0 (2026-10-26)
 

@@ -149,11 +149,13 @@ struct CompiledNetwork {
     // Event RHS of the actual outcomes and frame, relative to the reference outcomes.
     Bits event_rhs(const Frame& frame, const std::vector<int>& outcomes) const {
         Bits rhs;
+        rhs.w.assign((outcomes.size() + 63) / 64, 0);
         for(size_t j = 0; j < outcomes.size(); j++) {
             int bit = outcomes[j] ^ reference_outcomes[j];
             for(auto k = event_frame.begin(j); k != event_frame.end(j); k++) bit ^= frame.x.bit(*k);
-            if(bit) rhs.set(j);
+            rhs.w[j / 64] |= uint64_t(bit != 0) << (j % 64);
         }
+        rhs.trim();
         return rhs;
     }
     size_t uniform_term_bound() const {

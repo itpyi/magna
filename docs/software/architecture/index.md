@@ -10,7 +10,7 @@ the [operation-level API](operations.md) and the [exact value types](values.md) 
 ![Compiler, assignments and execution ownership](lifecycle.svg)
 
 1. **Parse.** The circuit file becomes a `CircuitFile`: an instruction graph with exact rational
-   noise arguments, source locations, expanded `REPEAT` blocks, detector expressions and the
+   error-channel arguments, source locations, expanded `REPEAT` blocks, detector expressions and the
    dependency graph of every `CONTROL` instruction. Parsing checks causal references and decoder
    bindings but calls no decoder.
 2. **Compose the task.** The circuit's `POSTSELECT` acceptance condition and the task's outputs
@@ -23,9 +23,9 @@ the [operation-level API](operations.md) and the [exact value types](values.md) 
    constraint and every record that nothing reads. The remaining non-Clifford phase is expanded
    into a stabilizer decomposition. One *reference network* is prepared for each query the task
    needs: acceptance (output traced), fidelity (target attached), and, for tasks with external
-   decoders, guarded noise or requested records, a sampling network with selection and output traced.
+   decoders, guarded error channels or requested records, a sampling network with selection and output traced.
    The resource report in `inspect` describes these networks. They are prepared once.
-4. **Sample.** For each draw, the native sampler draws faults from the declared noise
+4. **Sample.** For each draw, the native sampler draws faults from the declared error model
    (or the importance proposal) and walks the circuit in causal order. Before each decoder call
    the history sampler draws the reported bits that decoder needs from the sampling network:
    `affine_support` (the default) proposes them from a linear family that contains every possible

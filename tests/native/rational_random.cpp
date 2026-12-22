@@ -95,4 +95,15 @@ int main() {
     assert(std::fesetround(FE_UPWARD) == 0);
     assert(scaled_real_ratio(Scalar(1), Scalar(3)) == numeric_detail::exact_ratio(Scalar(1), Scalar(3)));
     assert(std::fesetround(saved) == 0);
+    // The draw generator reproduces std::mt19937_64 across its chunk, lazy-seeding and wrap boundaries.
+    for(uint64_t seed : {uint64_t(0), uint64_t(1), uint64_t(20260927), ~uint64_t(0), rng()}) {
+        std::mt19937_64 reference(seed);
+        Mt19937_64 generator(seed);
+        for(size_t j = 0; j < 3000; j++) assert(generator() == reference());
+    }
+    for(size_t length : {1, 7, 8, 9, 155, 156, 157, 311, 312, 313}) {
+        std::mt19937_64 reference(length);
+        Mt19937_64 generator(length);
+        for(size_t j = 0; j < length; j++) assert(generator() == reference());
+    }
 }

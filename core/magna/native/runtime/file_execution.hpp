@@ -8,6 +8,7 @@
 #include <atomic>
 #include <functional>
 #include <thread>
+#include <unordered_map>
 namespace magic_native {
 struct HistoryTask {
     QueryTask boundaries;
@@ -32,20 +33,128 @@ struct HistoryResult {
     std::vector<int> samples;
     std::optional<Integer> proposal_denominator;
     size_t decoder_calls = 0, recovery_decoder_calls = 0, sampled_parities = 0;
+    // The contribution, already made from equal masses, of a draw with unit weight.
+    std::shared_ptr<const HistoryContribution> unit_contribution;
     HistoryContribution contribution() const {
+        if(unit_contribution) return *unit_contribution;
         const auto& m = masses;
-        std::vector<std::optional<Scalar>> numerators{m.acceptance * m.target_normalization, m.error};
-        for(const auto& value : m.moments) numerators.push_back(value * m.target_normalization);
+        // Multiplying by an exact one changes no value; the ratios below depend only on the values.
+        static const Scalar one(1);
+        const bool normalized = m.target_normalization.power == one.power && m.target_normalization.c == one.c;
+        auto scale = [&](const Scalar& value) { return normalized ? value : value * m.target_normalization; };
+        std::vector<std::optional<Scalar>> numerators{scale(m.acceptance), m.error};
+        for(const auto& value : m.moments) numerators.push_back(scale(value));
         auto inverse = proposal_denominator ? file_integer_scalar(*proposal_denominator) : Scalar(1);
         if(proposal_denominator)
             for(auto& value : numerators)
                 if(value) *value = *value * inverse;
-        auto result = history_contribution((proposal_denominator ? Scalar(1) : m.history) * m.target_normalization,
-                numerators, noise.weight, noise.scientific_weight);
+        auto result = history_contribution(scale(proposal_denominator ? Scalar(1) : m.history), numerators,
+                noise.weight, noise.scientific_weight);
         if(proposal_denominator)
             result.weight = scaled_real_ratio(
                     m.history * inverse * file_integer_scalar(noise.weight.n), file_integer_scalar(noise.weight.d));
         return result;
+    }
+};
+// Exact masses of evaluated draws of a task without a sampled history, by their Pauli frames.
+// The protocol frame fixes the masses of a rejected draw, and of every draw when the task has no target;
+// an accepted draw's masses also depend on its target frame.
+// The table fills until it holds about 16 MiB and then stops growing.
+struct FrameTable {
+    size_t budget = size_t(16) << 20;
+    struct Value {
+        HistoryMasses masses;
+        // Queries the evaluation counted; a reuse counts them again, so query budgets
+        // and reported query counts do not depend on what the table holds.
+        size_t queries = 0;
+        // The contribution of a draw with unit weight depends on the masses alone; it is made on first use.
+        std::shared_ptr<const HistoryContribution> unit_contribution;
+    };
+    struct Entry {
+        Frame protocol;
+        std::optional<Value> complete;
+        std::vector<std::pair<Frame, Value>> targets;
+        Value* find(const Frame& target) {
+            for(auto& [frame, value] : targets)
+                if(same(frame, target)) return &value;
+            return nullptr;
+        }
+    };
+    std::unordered_map<uint64_t, std::vector<Entry>> entries;
+    size_t bytes = 0;
+    // Frames may carry zero high words; equal frames compare and hash alike.
+    static size_t used(const Bits& value) {
+        size_t n = value.w.size();
+        while(n && !value.w[n - 1]) n--;
+        return n;
+    }
+    static bool same(const Bits& a, const Bits& b) {
+        size_t n = used(a);
+        return n == used(b) && std::equal(a.w.begin(), a.w.begin() + n, b.w.begin());
+    }
+    static bool same(const Frame& a, const Frame& b) { return a.p == b.p && same(a.x, b.x) && same(a.z, b.z); }
+    static uint64_t hash(const Frame& frame) {
+        uint64_t h = 0x9e3779b97f4a7c15ULL ^ uint64_t(frame.p);
+        for(const auto* bits : {&frame.x, &frame.z}) {
+            size_t n = used(*bits);
+            for(size_t j = 0; j <= n; j++) {
+                h ^= j < n ? bits->w[j] : n;
+                h *= 0xbf58476d1ce4e5b9ULL;
+                h ^= h >> 31;
+            }
+        }
+        return h;
+    }
+    static Frame compact(const Frame& frame) {
+        Frame out{frame.x, frame.z, frame.p};
+        for(auto* bits : {&out.x, &out.z}) {
+            bits->w.resize(used(*bits));
+            bits->w.shrink_to_fit();
+        }
+        return out;
+    }
+    static size_t frame_bytes(const Frame& frame) { return sizeof(Frame) + 8 * (used(frame.x) + used(frame.z)); }
+    // A value's masses and its unit-weight contribution.
+    static size_t value_bytes(const HistoryMasses& m) {
+        size_t n = sizeof(Value) + sizeof(HistoryContribution) + (2 + m.moments.size()) * sizeof(RangedValue);
+        auto scalar = [&](const Scalar& value) {
+            for(const auto& c : value.c) n += 4 * c.d.size();
+        };
+        for(const auto* value : {&m.history, &m.acceptance, &m.target_normalization}) scalar(*value);
+        if(m.error) scalar(*m.error);
+        if(m.target_success) scalar(*m.target_success);
+        for(const auto& value : m.moments) {
+            n += sizeof(Scalar);
+            scalar(value);
+        }
+        return n;
+    }
+    Entry* find(const Frame& protocol) {
+        auto found = entries.find(hash(protocol));
+        if(found != entries.end())
+            for(auto& entry : found->second)
+                if(same(entry.protocol, protocol)) return &entry;
+        return nullptr;
+    }
+    // Records masses for a protocol frame, either complete or for one target frame, within the budget.
+    Value* add(Entry* entry, const Frame& protocol, const std::optional<Frame>& target, const HistoryMasses& masses) {
+        if(bytes >= budget) return nullptr;
+        auto size = value_bytes(masses) + (target ? frame_bytes(*target) : 0) +
+                (entry ? 0 : sizeof(Entry) + frame_bytes(protocol) + 64);
+        if(bytes + size > budget) return nullptr;
+        bytes += size;
+        if(!entry) {
+            auto& bucket = entries[hash(protocol)];
+            bucket.push_back({compact(protocol), {}, {}});
+            entry = &bucket.back();
+        }
+        if(!target) return &entry->complete.emplace(Value{masses});
+        entry->targets.emplace_back(compact(*target), Value{masses});
+        return &entry->targets.back().second;
+    }
+    void clear() {
+        entries.clear();
+        bytes = 0;
     }
 };
 struct ExecutionHooks {
@@ -101,6 +210,9 @@ struct CompiledExperiment {
     Scalar target_normalization{1};
     bool target_normalization_ready = false;
     std::map<std::string, std::vector<std::pair<std::string, std::shared_ptr<const CompiledNetwork>>>> resources;
+    FrameTable frames;
+    // Scratch storage of the per-draw reference queries, which call nothing outside the kernel while they run.
+    Workspace workspace;
     bool complete = false;
     bool nonlinear() const {
         return !source.controls.callbacks.empty() ||
@@ -275,22 +387,22 @@ private:
         }
         context.compile_seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - tick).count();
     }
-    void evaluate_fidelity(HistoryMasses& result, const ActualNoise& noise, const DecisionValues& values,
-            const DecisionValues& recovery_values, const NamedRows& known, const std::vector<int>& outcomes,
-            const Bits& sector, const std::vector<Bits>* numerical = nullptr, const Frame* supplied_frame = nullptr,
-            SamplingNetworkSession* session = nullptr) {
-        auto target = plans.get("target");
-        Frame local;
-        if(!supplied_frame) {
-            local = actual_frame(
-                    *target, target->plan->assignment_transport(), noise, values, recovery_values, "target");
-            supplied_frame = &local;
+    Frame target_frame(const FileBoundary& target, const Frame& frame, const ActualNoise& noise,
+            const DecisionValues& values, const DecisionValues& recovery_values) {
+        if(const auto& continuation = target.plan->compiled.plan.continuation) {
+            context.target_frame_reuses++;
+            return continuation->apply(frame);
         }
+        return actual_frame(target, target.plan->assignment_transport(), noise, values, recovery_values, "target");
+    }
+    void evaluate_fidelity(HistoryMasses& result, FileBoundary& target, const Frame& frame, const NamedRows& known,
+            const std::vector<int>& outcomes, const Bits& sector, const std::vector<Bits>* numerical,
+            SamplingNetworkSession* session) {
         result.target_normalization = target_normalization;
-        auto rows = session ? ReferenceRows{} : history_coordinates(*target, "fidelity", known, numerical);
+        auto rows = session ? ReferenceRows{} : history_coordinates(target, "fidelity", known, numerical);
         result.target_success =
-                (session ? completed_total(*target, "fidelity", *supplied_frame, *session)
-                         : reference_total_coordinates(*target, "fidelity", *supplied_frame, rows, outcomes, sector)) *
+                (session ? completed_total(target, "fidelity", frame, *session)
+                         : reference_total_coordinates(target, "fidelity", frame, rows, outcomes, sector)) *
                 Scalar(1, int64_t(source.target->traced.size()));
         result.error = result.acceptance * target_normalization + *result.target_success * Scalar(-1);
     }
@@ -402,8 +514,8 @@ public:
         context.check(limits);
         context.queries++;
         auto tick = std::chrono::steady_clock::now();
-        Workspace ws;
-        auto result = reference_network->query_coordinates(*engine.plan, frame, keep, events, outcomes, ws, sector);
+        auto result =
+                reference_network->query_coordinates(*engine.plan, frame, keep, events, outcomes, workspace, sector);
         context.reference_network_evaluations[purpose]++;
         context.reference_network_resource_constructions += result.diagnostics.resource_constructions;
         context.reference_network_coordinate_constructions += result.diagnostics.phase_coordinate_constructions;
@@ -414,8 +526,7 @@ public:
     Scalar reference_total_coordinates(FileBoundary& engine, const std::string& purpose, const Frame& frame,
             const ReferenceRows& events, const std::vector<int>& outcomes, const Bits& sector = {}) {
         auto result = reference_query_coordinates(engine, purpose, frame, {}, events, outcomes, sector);
-        Workspace ws;
-        return boundary_sum(result.terms, {}, {}, ws);
+        return boundary_sum(result.terms, {}, {}, workspace);
     }
     Scalar completed_total(
             FileBoundary& engine, const std::string& purpose, const Frame& frame, SamplingNetworkSession& session) {
@@ -454,6 +565,7 @@ public:
             proposal = false;
             plans.clear();
             resources.clear();
+            frames.clear();
             complete = false;
         }
         limits = std::move(updated);
@@ -501,7 +613,7 @@ public:
             const DecisionValues& recovery_values, const NamedRows& known, const std::vector<int>& outcomes,
             const Bits& sector = {}, SamplingNetworkSession* session = nullptr,
             const std::vector<Bits>* numerical = nullptr, const ReferenceRows* sampling_rows = nullptr,
-            const Frame* supplied_frame = nullptr, const Frame* target_frame = nullptr,
+            const Frame* supplied_frame = nullptr, std::optional<Frame>* cached_target = nullptr,
             const Scalar* sampled_mass = nullptr) {
         auto engine = plans.get(source.stage("recovery"));
         Frame local;
@@ -568,20 +680,54 @@ public:
                 result.moments.push_back(total(*engine, {}, events, rhs, x, z, &frame));
         }
         if(source.target) {
-            // All entry points consume the same completed protocol assignment:
-            // batch draws, causal draws, enumeration and explicit assignments.
-            // The target suffix receives no original-location faults.
-            Frame continued;
+            // A cache lookup may already have derived the target frame. On a miss, keep the frame
+            // used for fidelity so insertion needs no plan lookup after the last allowed query.
             auto target = plans.get("target");
-            if(!target_frame && target->plan->compiled.plan.continuation) {
-                continued = target->plan->compiled.plan.continuation->apply(frame);
-                target_frame = &continued;
-                context.target_frame_reuses++;
-            }
-            evaluate_fidelity(
-                    result, noise, values, recovery_values, known, outcomes, sector, numerical, target_frame, session);
+            std::optional<Frame> local_target;
+            auto& assignment = cached_target ? *cached_target : local_target;
+            if(!assignment) assignment = target_frame(*target, frame, noise, values, recovery_values);
+            evaluate_fidelity(result, *target, *assignment, known, outcomes, sector, numerical, session);
         }
         return result;
+    }
+    // Sets the masses of a draw without a sampled history, which depend only on its protocol and target frames,
+    // and shares the contribution of a draw with unit weight. A rejected draw never derives its target frame,
+    // as in evaluate().
+    void evaluate_frames(HistoryResult& result, const DecisionValues& values, const DecisionValues& recovery_values,
+            const Frame& frame, const Scalar& sampled_mass) {
+        const auto& noise = result.noise;
+        auto* entry = frames.find(frame);
+        std::optional<Frame> target;
+        FrameTable::Value* value = nullptr;
+        if(entry) {
+            if(entry->complete) value = &*entry->complete;
+            else {
+                target = target_frame(*plans.get("target"), frame, noise, values, recovery_values);
+                value = entry->find(*target);
+            }
+        }
+        if(value) {
+            for(size_t j = 0; j < value->queries; j++) {
+                context.check(limits);
+                context.queries++;
+            }
+            result.masses = value->masses;
+        } else {
+            auto before = context.queries;
+            result.masses = evaluate(noise, values, recovery_values, {}, {}, {}, nullptr, &observation.rows,
+                    &observation.coordinates, &frame, &target, &sampled_mass);
+            value = frames.add(entry, frame, target, result.masses);
+            if(value) value->queries = context.queries - before;
+        }
+        const auto& weight = noise.weight;
+        // Invalid fractions must reach the ordinary contribution validation even on a cache hit.
+        bool unit = !result.proposal_denominator && !weight.d.neg && !weight.d.zero() && weight.n == weight.d &&
+                (!noise.scientific_weight || *noise.scientific_weight == ScientificValue{0.5, 1});
+        if(value && unit) {
+            if(!value->unit_contribution)
+                value->unit_contribution = std::make_shared<const HistoryContribution>(result.contribution());
+            result.unit_contribution = value->unit_contribution;
+        }
     }
 
 private:
@@ -742,7 +888,7 @@ private:
                 auto site = run.noise.conditional_sites.find(call.instruction);
                 if(site != run.noise.conditional_sites.end())
                     for(auto category : site->second) {
-                        std::mt19937_64 rng(hooks.seed());
+                        Mt19937_64 rng(hooks.seed());
                         auto choice = run.noise.categories[category]->draw(rng);
                         if(choice >= 0) drawn.push_back(int64_t(run.noise.offsets[category] + size_t(choice)));
                     }
@@ -791,9 +937,11 @@ private:
                 result.samples = inputs(*schedule.samples, std::vector<int>(run.task.boundaries.sample_records.size()));
             if(run.source.recovery)
                 controllers(*run.source.recovery_controls, schedule.recovery, recovery_values, "recovery");
-            result.masses = run.evaluate(result.noise, values, recovery_values, {}, observed, sector,
-                    session ? &*session : nullptr, &schedule.rows, &schedule.coordinates, &protocol_assignment.frame,
-                    nullptr, run.proposal ? nullptr : &sampled_mass);
+            if(run.history)
+                result.masses = run.evaluate(result.noise, values, recovery_values, {}, observed, sector,
+                        session ? &*session : nullptr, &schedule.rows, &schedule.coordinates,
+                        &protocol_assignment.frame, nullptr, run.proposal ? nullptr : &sampled_mass);
+            else run.evaluate_frames(result, values, recovery_values, protocol_assignment.frame, sampled_mass);
             if(session) {
                 run.context.support_geometry_updates += session->geometry_updates;
                 run.context.support_geometry_reuses += session->geometry_reuses;

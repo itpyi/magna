@@ -24,7 +24,7 @@ print(result["totals"])
 
 The circuit, task, ideal state, recovery and decoder bindings are the same as for `run`.
 Remove `sample_records` from the task; enumeration sums histories rather than sampling them.
-Enumeration always uses the physical noise; a `--sampling` proposal is rejected.
+Enumeration always uses the physical error model; a `--sampling` proposal is rejected.
 
 ## What counts as weight
 
@@ -56,6 +56,16 @@ adds every assignment with its integrated response.
 
 ## Limits
 
-`max_patterns` bounds the number of assignments and `max_branches` the number of decoder histories.
+`max_patterns` bounds the number of assignments and `max_branches` the number of decoder histories
+of each assignment.
+For each assignment, the sampling network (see "General workflow" in
+[the magna paper](https://arxiv.org/abs/2610.22315)) shows which bits of a decoder input are fixed.
+If it fixes every bit, the decoder receives that input directly, however many bits it has,
+and the input creates no additional history.
+Each later history reruns the assignment from the start, so the decoder may be called again with the same input.
+Any other input counts as random, even when interference makes it certain.
+A random input may have at most `max_record_bits` bits (default 64),
+and each of its possible values is a separate history.
+Only `enumerate_errors` takes `max_record_bits`; `magna enumerate` uses the default.
 Hitting a limit returns `status: "failed"` with a diagnostic and, where available,
 explicitly labelled `partial_totals`. Invalid configuration raises an exception.

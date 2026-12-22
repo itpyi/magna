@@ -303,7 +303,7 @@ PyObject* enumerate_noise_categories(PyObject*, PyObject* args) {
         if(!PyArg_ParseTuple(args, "OKK", &raw, &requested, &cap)) return nullptr;
         Seq groups(raw);
         size_t n = groups.size();
-        std::vector<std::vector<Integer>> units;
+        FileNoisePlan noise;
         Integer denominator(1);
         for(size_t i = 0; i < n; i++) {
             Seq row(groups[i]);
@@ -312,29 +312,33 @@ PyObject* enumerate_noise_categories(PyObject*, PyObject* args) {
             auto d = big(row[1]);
             if(d.neg || d.zero() || !vals.size()) throw std::invalid_argument("invalid category denominator");
             Integer sum;
-            std::vector<Integer> u;
+            std::vector<FileFraction> channels;
             for(size_t j = 0; j < vals.size(); j++) {
                 auto v = big(vals[j]);
                 if(v.neg) throw std::invalid_argument("negative category mass");
                 sum = sum + v;
-                u.push_back(v);
+                if(j) channels.emplace_back(v, d);
             }
             if(!(sum == d)) throw std::invalid_argument("category masses do not sum to denominator");
-            units.push_back(std::move(u));
+            if(channels.empty()) channels.emplace_back(0, d);
+            noise.categories.push_back(std::make_shared<const FileNoiseCategory>(std::move(channels)));
             denominator = denominator * d;
         }
-        auto patterns = enumerate_noise(units, requested, cap);
-        Object output(PyList_New(patterns.size()));
-        for(size_t j = 0; j < patterns.size(); j++) {
-            const auto& pattern = patterns[j];
-            Object selected(PyTuple_New(pattern.selected.size()));
-            for(size_t i = 0; i < pattern.selected.size(); i++)
+        NoisePatterns patterns(noise_choices(noise), requested, cap);
+        PatternWeights weights(noise, requested);
+        Object output(PyList_New(patterns.count));
+        size_t j = 0;
+        while(patterns.next()) {
+            const auto& pattern = patterns.selected;
+            Object selected(PyTuple_New(pattern.size()));
+            for(size_t i = 0; i < pattern.size(); i++)
                 PyTuple_SET_ITEM(selected.p, i,
-                        Py_BuildValue("(KK)", (unsigned long long)pattern.selected[i].first,
-                                (unsigned long long)pattern.selected[i].second));
-            Object numerator(output_big(pattern.numerator));
-            PyList_SET_ITEM(
-                    output.p, j, Py_BuildValue("(OOK)", selected.p, numerator.p, (unsigned long long)pattern.weight));
+                        Py_BuildValue("(KK)", (unsigned long long)pattern[i].first,
+                                (unsigned long long)pattern[i].second));
+            Object numerator(output_big(weights.common * weights.weight(pattern)));
+            PyList_SET_ITEM(output.p, j,
+                    Py_BuildValue("(OOK)", selected.p, numerator.p, (unsigned long long)pattern.size()));
+            j++;
         }
         Object d(output_big(denominator));
         return Py_BuildValue("(OO)", output.p, d.p);
@@ -637,6 +641,22 @@ PyObject* phase_database_test(PyObject*, PyObject* arg) {
     try {
         return PyLong_FromSize_t(phase_database(arg).entries.size());
     } catch(...) { return error(); }
+}
+// From runtime/file_execution.hpp. A budget of None leaves it unchanged.
+PyObject* frame_table(PyObject*, PyObject* args) {
+    try {
+        PyObject *cap, *raw;
+        if(!PyArg_ParseTuple(args, "OO", &cap, &raw)) return nullptr;
+        auto* owner = execution_handle(cap);
+        if(!owner) return nullptr;
+        CompiledExperiment::ExclusiveUse use(*owner->run);
+        auto& table = owner->run->frames;
+        if(raw != Py_None) table.budget = natural(raw);
+        size_t values = 0;
+        for(const auto& [hash, bucket] : table.entries)
+            for(const auto& entry : bucket) values += size_t(bool(entry.complete)) + entry.targets.size();
+        return Py_BuildValue("(nn)", Py_ssize_t(table.bytes), Py_ssize_t(values));
+    } catch(...) { return execution_error(); }
 }
 // From bindings/file_execution_bindings.hpp.
 PyObject* get_file_execution_boundary(PyObject*, PyObject* args) {

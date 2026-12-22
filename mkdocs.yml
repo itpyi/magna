@@ -1,6 +1,6 @@
 site_name: magna
-site_url: https://itpyi.github.io/magna/
-repo_url: https://github.com/itpyi/magna
+site_url: https://qosmos-technology.github.io/magna/
+repo_url: https://github.com/Qosmos-Technology/magna
 site_description: Exact evaluation of noisy non-Clifford quantum protocols with classical feedback.
 docs_dir: docs/software
 site_dir: build/software-docs
@@ -14,7 +14,7 @@ nav:
   - Concepts: concepts.md
   - User guide:
       - Circuit files: circuit-format.md
-      - Noise: noise.md
+      - Error model: noise.md
       - Classical feedback and decoders: controllers.md
       - Tasks and targets: tasks.md
       - Running and reading results: results.md

@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1000" height="520" viewBox="0 0 1000 520" role="img" aria-labelledby="title desc">
-<title id="title">Prepared task lifecycle</title><desc id="desc">Circuit compilation prepares shared ReferenceNetwork parents. Original noise and reported-input controllers supply Pauli assignments. Native sampling and exact enumeration schedule global evaluation and accumulate history masses.</desc>
+<title id="title">Prepared task lifecycle</title><desc id="desc">Circuit compilation prepares shared ReferenceNetwork parents. The error model and reported-input controllers supply Pauli assignments. Native sampling and exact enumeration schedule global evaluation and accumulate history masses.</desc>
 <defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#496377"/></marker></defs>
 <rect width="1000" height="520" fill="#ffffff"/>
 <path d="M265 70 H340" fill="none" stroke="#496377" stroke-width="2" marker-end="url(#arrow)"/>
@@ -22,7 +22,7 @@
 <text x="825.0" y="58" text-anchor="middle" font-family="Arial,sans-serif" font-size="15" font-weight="bold" fill="#17364b">ReferenceNetwork parent</text>
 <text x="825.0" y="85" text-anchor="middle" font-family="Arial,sans-serif" font-size="13" fill="#284b63">Shared compiled resource + Pauli maps</text>
 <rect x="20" y="180" width="245" height="90" rx="10" fill="#eef5fa" stroke="#7298b0"/>
-<text x="142.5" y="213" text-anchor="middle" font-family="Arial,sans-serif" font-size="15" font-weight="bold" fill="#17364b">Physical noise</text>
+<text x="142.5" y="213" text-anchor="middle" font-family="Arial,sans-serif" font-size="15" font-weight="bold" fill="#17364b">Error model</text>
 <text x="142.5" y="240" text-anchor="middle" font-family="Arial,sans-serif" font-size="13" fill="#284b63">Original errors and report flips</text>
 <rect x="340" y="180" width="260" height="90" rx="10" fill="#eef5fa" stroke="#7298b0"/>
 <text x="470.0" y="213" text-anchor="middle" font-family="Arial,sans-serif" font-size="15" font-weight="bold" fill="#17364b">Pauli assignments</text>

@@ -18,7 +18,7 @@ python scripts/run_task.py examples/bh100-T --shots 1024 --output bh100.json
 The rest of this page walks through the 15-to-1 circuit in `tests/fixtures/distillation15`,
 which is small enough to read.
 
-## Wires and noise
+## Wires and error model
 
 | Wires | Role |
 |---|---|
@@ -27,9 +27,9 @@ which is small enough to read.
 | 16–30 | The fifteen T resources, measured in X after injection |
 
 Every wire starts in zero. The circuit first prepares the encoded Bell pair with
-an explicit Clifford gate sequence. The only noise is an independent `Z_ERROR(1/1000)`
+an explicit Clifford gate sequence. The only error channel is an independent `Z_ERROR(1/1000)`
 after each resource's `H; T` preparation; the encoder, injections, readout and corrections are noiseless.
-To study gate or measurement noise, add the channels at their physical locations.
+To study gate or measurement errors, add the channels at their physical locations.
 
 ## Injection with affine feedback
 
@@ -102,7 +102,7 @@ Raise `--max-weight` to tighten them. See [exact enumeration](enumeration.md).
 
 The `bh*-T` tasks use the same injection pattern on the 3K+8 code with K output wires,
 and an `ideal.magna` that prepares K T states. Their `-S` counterparts replace T by S
-to give Clifford circuits for comparison. Resource noise is again Z with probability 0.001.
+to give Clifford circuits for comparison. The resource-state error is again Z with probability 0.001.
 
 `examples/logical-distillation` runs the protocol on surface-code patches:
 each resource is encoded, depolarised with a per-qubit probability, and injected
@@ -111,7 +111,7 @@ Its decoder is a local Python module listed in `controllers.json`, so the task n
 `stim` and `pymatching` from its `requirements.txt`. The output is the complete
 encoded patch, compared with its complete encoded ideal state.
 
-## Other noise rates
+## Other error rates
 
 `tests/fixtures/distillation15` also contains the generator of the 15-to-1 circuit:
 

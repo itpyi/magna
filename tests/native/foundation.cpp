@@ -1273,11 +1273,12 @@ int main() {
             std::make_shared<const FileNoisePlan>(prepare_file_noise(runtime_file)), RuntimeLimits(), PhaseDatabase());
     enum_run->prepare();
     FileEnumeration enumeration(enum_run, 1, 4, 4, 8);
-    while(enumeration.next(hooks)) {}
+    while(enumeration.next_index < enumeration.patterns.count) enumeration.next(hooks, false);
+    const auto& enum_denominator = enumeration.weights.denominator;
     auto enum_total = enumeration.aggregate();
-    require(enum_total.covered == enumeration.denominator && enumeration.next_index == 2 && enumeration.branches == 4,
+    require(enum_total.covered == enum_denominator && enumeration.next_index == 2 && enumeration.branches == 4,
             "native complete categorical/history enumeration");
-    require(std::abs(scaled_real_ratio(enum_total.sums[2], file_integer_scalar(enumeration.denominator)).first - .5) <
+    require(std::abs(scaled_real_ratio(enum_total.sums[2], file_integer_scalar(enum_denominator)).first - .5) <
                     1e-12,
             "native exact error ratio mantissa");
     require(seeds == 24, "exact history traversal consumes no random values");
@@ -1745,12 +1746,18 @@ int main() {
                         (full.selected[0] >= 0 && sparse.selected == full.selected),
                 "sparse/full seeded stream");
     }
-    auto patterns = enumerate_noise({{Integer(3), Integer(1)}, {Integer(3), Integer(1)}}, 1, 3);
-    require(patterns.size() == 3 && patterns[0].numerator == Integer(9), "exact weight sectors");
-    std::vector<WeightedExactRow> contributions;
-    for(const auto& row : patterns)
-        contributions.push_back({row.numerator, {Scalar(1), Scalar(1), Scalar(row.weight != 0)}});
-    auto aggregate = aggregate_exact(contributions, Integer(16), {false, false, false});
+    std::vector<NoiseChoices> choices{{false, {0}}, {false, {0}}};
+    require(count_patterns(choices, 2, 4) == std::vector<uint64_t>({1, 2, 1}), "pattern counts by weight");
+    NoisePatterns patterns(choices, 1, 3);
+    FileNoisePlan model;
+    model.categories.assign(2, std::make_shared<const FileNoiseCategory>(std::vector<FileFraction>{{1, 4}}));
+    PatternWeights masses(model, 1);
+    require(masses.common == Integer(3) && masses.weight({}) == Integer(3), "shared no-fault factor");
+    ExactSum contributions(3);
+    while(patterns.next())
+        contributions.add(masses.weight(patterns.selected), {Scalar(1), Scalar(1), Scalar(!patterns.selected.empty())});
+    require(contributions.count == 3, "exact weight sectors");
+    auto aggregate = aggregate_exact(contributions, masses.common, masses.denominator, {false, false, false});
     require(aggregate.covered == Integer(15), "exact omitted mass");
     require(std::abs(scalar_value(aggregate.sums[2]).real() - 6) < 1e-12, "exact weighted error");
     FileStatistics stats;

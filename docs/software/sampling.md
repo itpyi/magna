@@ -9,7 +9,7 @@ The experimental [CUDA sampler](cuda.md) runs physical and importance sampling o
 
 ## Physical sampling
 
-By default faults are drawn from the noise declared in the circuit.
+By default faults are drawn from the error model declared in the circuit.
 No configuration is needed:
 
 ```python
@@ -47,7 +47,7 @@ On the command line, save the same object as `sampling.json`:
 magna run physical.magna --ideal-state ideal.magna --sampling sampling.json --shots 1000 --seed 7
 ```
 
-`sampling` is run configuration: it changes neither the circuit's noise model nor the task.
+`sampling` is run configuration: it changes neither the circuit's error model nor the task.
 `{"method": "physical"}` is the explicit default.
 
 ### What the scale changes
@@ -61,7 +61,7 @@ proportions of alternatives within a channel are preserved.
 | Unguarded Pauli channel or correlated chain with `0 < p < 1` | Total probability scaled |
 | Measurement report flip with `0 < p < 1` | Scaled |
 | Probability exactly 0 or 1 | Unchanged |
-| Channel guarded by a `rec` or `ctrl` bit ([conditional noise](noise.md#conditional-noise)) | Unchanged |
+| Channel guarded by a `rec` or `ctrl` bit ([conditional error channel](noise.md#conditional-error-channels)) | Unchanged |
 | Decoder-input bits, ideal target, recovery | Unchanged |
 
 `proposal_scale` is an exact rational, given as a decimal or fraction string.
@@ -89,7 +89,7 @@ and state the scale with every importance-sampled result.
 
 ## History samplers
 
-For tasks with external decoders, guarded noise or `sample_records`, some measurement bits
+For tasks with external decoders, guarded error channels or `sample_records`, some measurement bits
 must be sampled. Two methods are available; both are unbiased and both use the same task.
 
 | Method | How it draws | Weight |

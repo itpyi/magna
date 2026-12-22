@@ -1,83 +1,88 @@
 // Exact bounded enumeration independent of Python.
 #pragma once
 #include "sampling.hpp"
+#include <map>
 namespace magic_native {
-struct NoisePattern {
-    std::vector<std::pair<size_t, size_t>> selected;
-    Integer numerator;
-    size_t weight = 0;
+struct NoiseChoices {
+    bool mandatory;
+    std::vector<size_t> channels;
 };
-inline std::vector<NoisePattern> enumerate_noise(
-        const std::vector<std::vector<Integer>>& units, size_t requested, uint64_t cap) {
+using NoisePattern = std::vector<std::pair<size_t, size_t>>;
+
+// Only the support of each category enters the count and traversal.
+inline std::vector<uint64_t> count_patterns(
+        const std::vector<NoiseChoices>& sites, size_t requested, uint64_t cap) {
     if(!cap || cap > 1000000) throw std::invalid_argument("max_patterns must be 1..1000000");
-    size_t n = units.size(), k = std::min(requested, n);
+    size_t n = sites.size(), k = std::min(requested, n);
     if(n > 100000 || (k && n > 10000000 / k))
         throw std::length_error(
                 "low-weight enumeration supports at most 100000 noise sites and 10^7 site-weight pairs");
-    for(const auto& group : units) {
-        if(group.empty()) throw std::invalid_argument("empty category");
-        for(const auto& value : group)
-            if(value.neg) throw std::invalid_argument("negative category mass");
-    }
-    // Saturated dynamic count, before allocating any assignment or quantum query.
+    // Coefficients of the product of (allowed no-fault choice + alternatives * x).
+    // Saturate each coefficient separately: a later mandatory site can shift it out of range.
     std::vector<uint64_t> counts(k + 1, 0);
     counts[0] = 1;
-    auto satadd = [&](uint64_t a, uint64_t b) { return a > cap - b ? cap + 1 : a + b; };
-    for(auto& u : units) {
-        uint64_t alternatives = 0;
-        for(size_t j = 1; j < u.size(); j++) alternatives += !u[j].zero();
-        auto old = counts;
-        for(size_t w = 0; w <= k; w++) {
-            auto extra = w ? old[w - 1] : 0;
-            extra = alternatives && extra > cap / alternatives ? cap + 1 : extra * alternatives;
-            auto base = u[0].zero() ? 0 : old[w];
-            counts[w] = (base > cap || extra > cap) ? cap + 1 : satadd(base, extra);
+    for(const auto& site : sites) {
+        uint64_t alternatives = std::min<uint64_t>(site.channels.size(), cap + 1);
+        for(size_t w = k; w > 0; w--) {
+            uint64_t base = site.mandatory ? 0 : counts[w];
+            counts[w] = std::min(cap + 1, base + counts[w - 1] * alternatives);
         }
+        if(site.mandatory) counts[0] = 0;
     }
-    uint64_t count = 0;
-    for(auto v : counts) {
-        if(v > cap || count > cap - v)
-            throw ResourceLimitError(
-                    "low-weight enumeration has more noise patterns than allowed; nothing was enumerated",
-                    "max_patterns", double(cap), double(cap) + 1);
-        count += v;
-    }
-    std::vector<NoisePattern> output;
-    if(!count) return output;
-    std::vector<size_t> mandatory(n + 1, 0);
-    for(size_t i = n; i > 0; i--) mandatory[i - 1] = mandatory[i] + units[i - 1][0].zero();
-    // Iterative traversal keeps stack depth independent of the number of sites.
-    std::vector<size_t> next(n + 1, 0), weight(n + 1, 0), choice(n, 0);
-    std::vector<Integer> probability(n + 1);
-    probability[0] = Integer(1);
-    size_t depth = 0;
-    while(true) {
-        if(depth == n) {
-            NoisePattern pattern;
-            pattern.numerator = probability[depth];
-            pattern.weight = weight[depth];
-            for(size_t i = 0; i < n; i++)
-                if(choice[i]) pattern.selected.push_back({i, choice[i] - 1});
-            output.push_back(std::move(pattern));
-            if(!depth) break;
-            depth--;
-            continue;
-        }
-        size_t c = next[depth]++;
-        if(c == units[depth].size()) {
-            next[depth] = 0;
-            if(!depth) break;
-            depth--;
-            continue;
-        }
-        if(units[depth][c].zero() || weight[depth] + (c != 0) + mandatory[depth + 1] > k) continue;
-        choice[depth] = c;
-        weight[depth + 1] = weight[depth] + (c != 0);
-        probability[depth + 1] = probability[depth] * units[depth][c];
-        depth++;
-    }
-    return output;
+    return counts;
 }
+
+// Iterative depth-first traversal, with the no-fault choice first at each site.
+// Keep only the nonidentity choices. A full pattern has a unique fault-free suffix.
+class NoisePatterns {
+    std::vector<NoiseChoices> sites;
+    size_t limit, depth = 0;
+    std::vector<size_t> mandatory, choice;
+    bool backtrack = false;
+
+public:
+    uint64_t count = 0;
+    NoisePattern selected;
+    NoisePatterns(std::vector<NoiseChoices> input, size_t requested, uint64_t cap)
+        : sites(std::move(input)), limit(std::min(requested, sites.size())) {
+        for(auto n : count_patterns(sites, limit, cap)) {
+            count += n;
+            if(count > cap)
+                throw ResourceLimitError(
+                        "low-weight enumeration has more noise patterns than allowed; nothing was enumerated",
+                        "max_patterns", double(cap), double(cap) + 1);
+        }
+        mandatory.resize(sites.size() + 1);
+        choice.resize(sites.size());
+        for(size_t i = sites.size(); i > 0; i--)
+            mandatory[i - 1] = mandatory[i] + sites[i - 1].mandatory;
+    }
+    bool next() {
+        if(!count) return false;
+        while(true) {
+            if(backtrack) {
+                if(!depth) return false;
+                depth--;
+                if(!selected.empty() && selected.back().first == depth) selected.pop_back();
+            }
+            if(depth == sites.size() || selected.size() == limit) {
+                backtrack = true;
+                return true;
+            }
+            const auto& site = sites[depth];
+            size_t c = choice[depth]++;
+            if(c > site.channels.size() || (c && selected.size() + mandatory[depth + 1] >= limit)) {
+                choice[depth] = 0;
+                backtrack = true;
+                continue;
+            }
+            backtrack = false;
+            if(!c && site.mandatory) continue;
+            if(c) selected.emplace_back(depth, site.channels[c - 1]);
+            depth++;
+        }
+    }
+};
 inline std::vector<Bits> enumerate_boundary(
         const std::vector<std::pair<Scalar, Ket>>& terms, size_t width, size_t cap) {
     if(!cap || cap > 1000000 || width > 1000000) throw std::invalid_argument("invalid record enumeration budget");
@@ -122,9 +127,27 @@ inline std::vector<Bits> enumerate_boundary(
     return words;
 }
 
-struct WeightedExactRow {
-    Integer probability;
-    std::vector<Scalar> values;
+// A sector stores a running sum in units of the shared numerator factor.
+struct ExactSum {
+    size_t count = 0;
+    Integer covered;
+    std::vector<Scalar> sums;
+    explicit ExactSum(size_t width) : sums(width) {}
+    void add(const Integer& weight, const std::vector<std::optional<Scalar>>& values) {
+        if(values.size() != sums.size()) throw std::invalid_argument("exact row width mismatch");
+        if(!values.at(0) || !(*values[0] + Scalar(-1)).zero())
+            throw std::runtime_error("feedback enumeration did not sum to unit mass");
+        auto factor = file_integer_scalar(weight);
+        for(size_t i = 0; i < sums.size(); i++)
+            if(values[i] && !values[i]->zero()) sums[i] = sums[i] + *values[i] * factor;
+        covered = covered + weight;
+        count++;
+    }
+    void merge(const ExactSum& other) {
+        for(size_t i = 0; i < sums.size(); i++) sums[i] = sums[i] + other.sums[i];
+        covered = covered + other.covered;
+        count += other.count;
+    }
 };
 struct ExactAggregation {
     std::vector<Scalar> sums;
@@ -135,24 +158,15 @@ struct ExactAggregation {
     bool has_conditional = false, conditional_bound_missing = false;
     Scientific conditional;
 };
-inline ExactAggregation aggregate_exact(const std::vector<WeightedExactRow>& rows, const Integer& denominator,
+inline ExactAggregation aggregate_exact(const ExactSum& sum, const Integer& common, const Integer& denominator,
         const std::vector<bool>& missing, const Scalar& error_normalization = Scalar(1)) {
     if(denominator.neg || denominator.zero()) throw std::invalid_argument("invalid weight denominator");
     ExactAggregation out;
     out.error_normalization = error_normalization;
     if(real_sign(error_normalization) <= 0) throw std::invalid_argument("positive target normalization required");
-    for(const auto& row : rows) {
-        if(row.probability.neg) throw std::invalid_argument("negative noise probability");
-        if(row.values.size() != missing.size()) throw std::invalid_argument("exact row width mismatch");
-        if(row.values.size() < 3 || missing[0] || missing[1])
-            throw std::invalid_argument("history and acceptance required");
-        if(!((row.values[0] + Scalar(-1)).zero()))
-            throw std::runtime_error("feedback enumeration did not sum to unit mass");
-        if(out.sums.empty()) out.sums.resize(row.values.size());
-        out.covered = out.covered + row.probability;
-        for(size_t i = 0; i < out.sums.size(); i++)
-            out.sums[i] = out.sums[i] + row.values[i] * file_integer_scalar(row.probability);
-    }
+    out.covered = sum.covered * common;
+    auto factor = file_integer_scalar(common);
+    for(const auto& value : sum.sums) out.sums.push_back(value * factor);
     if(Integer::cmp(out.covered, denominator) > 0) throw std::runtime_error("noise mass exceeds one");
     auto tail = file_integer_scalar(denominator - out.covered), d = file_integer_scalar(denominator);
     const auto& sums = out.sums;

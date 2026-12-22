@@ -40,7 +40,7 @@ The steps below add one.
 
 The summary starts with `run: complete, 8 of 8 draws, seed 7` and an acceptance of 0.853553.
 In `result.json`, `estimates.acceptance` is `0.8535533905932737`, which is `(2 + sqrt(2)) / 4`.
-`standard_errors.acceptance` is zero: the circuit has no noise and no decoder,
+`standard_errors.acceptance` is zero: the circuit has no error channels and no decoder,
 so every draw evaluates the same exact amplitude.
 `requested` and `completed` still report eight draws.
 To receive the individual measurement bits instead of integrating over them,
@@ -62,7 +62,7 @@ returns the same report as the `inspect` command. Pass the compiled circuit to `
 for instance with different seeds. `run` also accepts a path or a loaded circuit, with an optional
 `task=...`, which compiles and runs in one call.
 
-## 3. Add noise
+## 3. Add an error model
 
 Insert a bit-flip channel before the measurement:
 
@@ -80,8 +80,8 @@ POSTSELECT det[0]
 Run it with a few thousand shots. The acceptance estimate moves to about 0.8465,
 and `standard_errors.acceptance` is now nonzero because the fault is drawn at random.
 Each draw either applies the X fault or not; the amplitude for that draw is still exact.
-Noise channels are written where they physically act, with Stim's names and probability
-conventions; [noise](noise.md) lists the supported channels.
+Error channels are written where they physically act, with Stim's names and probability
+conventions; the [error model](noise.md) page lists the supported channels.
 
 ## 4. Add classical feedback
 
@@ -179,7 +179,7 @@ The universal runner executes one of them through the same public interface:
 python scripts/run_task.py examples/bh2-T --shots 256 --seed 7 --output bh2.json
 ```
 
-This runs 14-to-2 Bravyi–Haah magic-state distillation with 0.001 resource noise and reports the
+This runs 14-to-2 Bravyi–Haah magic-state distillation with error probability 0.001 on the resource states and reports the
 joint infidelity of the two accepted outputs against two ideal T states.
 `run.json` in the directory records the shot count, seed and resource budgets; the command-line
 flags override shots, seed and the history sampler.

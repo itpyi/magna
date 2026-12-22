@@ -1,7 +1,7 @@
-# Noise
+# Error model
 
-Noise is declared explicitly in the physical circuit, at the place where it acts.
-The simulator never adds noise of its own and never moves a channel.
+The error model is declared explicitly in the physical circuit: each error channel is written at the place where it acts.
+The simulator never adds errors of its own and never moves a channel.
 
 ```text
 R 0 1
@@ -38,9 +38,9 @@ Detectors, `rec[-k]`, decoders, `POSTSELECT` and logical observables all use rep
 A decoder therefore inherits report errors through its inputs, and its decision may be wrong
 without any fault having occurred on a data qubit.
 
-## Conditional noise
+## Conditional error channels
 
-A noise instruction after a conditional gate is unconditional by default.
+An error channel after a conditional gate is unconditional by default.
 To model a fault that occurs only when the gate is physically executed,
 put the gate's control bit in front of the channel's targets:
 
@@ -62,7 +62,7 @@ The sampler resolves the guard from reported information in causal order and sam
 when the guard is one.
 Any guarded channel makes the task use history sampling, even if the guard is affine or constant.
 Guarded channels keep their physical probabilities under importance sampling.
-A conditional gate adds no noise of its own. When a fault acts whichever way a correction goes,
+A conditional gate adds no errors of its own. When a fault acts whichever way a correction goes,
 for example after an injection that yields either `T` or `T_DAG`, write its channel unconditionally.
 
 ## How faults are drawn

@@ -120,5 +120,5 @@ of one or more raises an error. The draw uses the supplied object's `randrange` 
 Each decision compares a uniformly drawn integer with the exact rational probability.
 The file interface instead seeds its own native random engine once per draw and decides
 occurrence with 64-bit thresholds: each probability is rounded down to a multiple of 2^-64,
-while zero and one stay exact (see [noise](../noise.md#how-faults-are-drawn)).
+while zero and one stay exact (see [error model](../noise.md#how-faults-are-drawn)).
 Both report exact rational likelihood ratios.
