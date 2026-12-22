@@ -78,8 +78,14 @@ def memory_model(d, basis, rounds, rate):
     return pymatching.Matching.from_detector_error_model(dem), corrections, dem
 
 
+@lru_cache(maxsize=32)
+def _geometry(distance):
+    """All decoder modes read the same patch geometry at a given distance."""
+    return Patch(distance)
+
+
 def decode(bits, config):
-    p = Patch(config['distance'])
+    p = _geometry(config['distance'])
     mode = config['mode']
     if mode == 'ideal_recovery':
         if len(bits) != len(p.anc):

@@ -17,6 +17,7 @@ Notable changes to magna, newest first.
 
 ### Changed
 
+- The `logical-distillation` example runs faster with its default decoder.
 - `run` samples faster, most of all for tasks without decoder calls in which many draws have the same faults.
   A compiled task keeps up to about 16 MiB of evaluated draws for this.
 - Exact enumeration is faster and uses less memory, most of all in large circuits
