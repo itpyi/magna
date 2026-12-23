@@ -17,11 +17,10 @@ Notable changes to magna, newest first.
 
 ### Changed
 
-- `run` and `magna run` compute the weight statistics in `weights` and `efficiency`, including kappa, from the first
-  1,024 draws instead of the whole run. Importance sampling is faster when many draws are rejected.
-  Set `weight_diagnostics_shots` or `--weight-diagnostics-shots` to the number of shots to cover every draw as before,
-  or to 0 to turn the statistics off. Estimates and standard errors still use every draw.
-- `magna run` prints a short summary of these statistics to standard error.
+- `run` and `magna run` now compute weight diagnostics for only the first 1,024 draws by default.
+  `weight_diagnostics_shots` (Python) and `--weight-diagnostics-shots` (CLI) set this limit.
+  Importance sampling can be faster when many draws are rejected.
+- `magna run` prints a short summary of the weight diagnostics to standard error.
 - `run` samples faster, most of all for tasks without decoder calls in which many draws have the same faults.
   A compiled task keeps up to about 16 MiB of evaluated draws for this.
 - Exact enumeration is faster and uses less memory, most of all in large circuits
