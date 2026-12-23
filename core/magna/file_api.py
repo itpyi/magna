@@ -383,7 +383,36 @@ def _format_weight_summary(result, schedule, history_sampler):
     return result
 
 
+_DEFAULT_WEIGHT_DIAGNOSTICS_SHOTS = 1024
+
+
+def _print_weight_diagnostics(shots, efficiency):
+    n = efficiency['completed']
+    if not n:
+        print('Weight diagnostics disabled (0 shots)', file=sys.stderr, flush=True)
+        return
+    mean = efficiency['mean_weight']
+    if mean is None and efficiency['mean_weight_scientific'] is not None:
+        mantissa, exponent = efficiency['mean_weight_scientific']
+        mean = f'{mantissa:.6g} * 2^{exponent}'
+    else:
+        mean = _number(mean)
+    ess = efficiency['ess']
+    zeros = efficiency['zero_weights']
+    kappa = efficiency['kappa']
+    label = f'{kappa:.6g}' if kappa is not None else f"N/A ({efficiency['status']})"
+    unit = 'shot' if shots == 1 else 'shots'
+    print(f'Weight diagnostics completed ({n:,} of {shots:,} {unit})\n'
+          f'  Mean weight     {mean}\n'
+          f'  Weight ESS      {ess:,.1f} / {n:,} ({ess/n:.1%})\n'
+          f'  Zero weights    {zeros:,} / {n:,} ({zeros/n:.1%})\n'
+          f'  Kappa           {label}', file=sys.stderr, flush=True)
+
+
 def _print_sampling_progress(completed, shots, method, efficiency):
+    if efficiency is None:
+        print(f'[{completed}/{shots}] history_sampler={method}', file=sys.stderr, flush=True)
+        return
     kappa = efficiency['kappa']
     label = f'{kappa:.6g}' if kappa is not None else f"unavailable ({efficiency['status']})"
     print(f'[{completed}/{shots}] history_sampler={method} kappa={label}', file=sys.stderr, flush=True)
@@ -396,19 +425,34 @@ _RUN_COUNTERS = ('queries', 'compilations', 'kernel_seconds', 'compile_seconds',
 
 
 def run(circuit, *, shots=1, seed=0, task=None, options=None, controllers=None,
-        ideal_state=None, recovery=None, sampling=None, progress_every=None):
+        ideal_state=None, recovery=None, sampling=None, progress_every=None,
+        weight_diagnostics_shots=_DEFAULT_WEIGHT_DIAGNOSTICS_SHOTS):
     """Draw shots histories and return the aggregate result dictionary.
 
     circuit is a path, a loaded CircuitFile or a CompiledCircuit.
     A compiled circuit already fixes its task, options, controllers, targets
     and sampling, so those arguments must then be omitted; repeated calls
     reuse its preparation.
+
+    Weight diagnostics use the first weight_diagnostics_shots draws (default
+    1024, capped at shots). Pass zero to disable them or shots for the full
+    run. All completed draws contribute to estimates and standard errors.
     """
+    return _run(circuit, shots=shots, seed=seed, task=task, options=options, controllers=controllers,
+                ideal_state=ideal_state, recovery=recovery, sampling=sampling, progress_every=progress_every,
+                weight_diagnostics_shots=weight_diagnostics_shots, report_diagnostics=False)
+
+
+def _run(circuit, *, shots, seed, task, options, controllers, ideal_state, recovery, sampling,
+         progress_every, weight_diagnostics_shots, report_diagnostics):
     from . import _native
     if type(shots) is not int or shots < 1: raise ValueError(f'shots must be a positive integer, not {shots!r}')
     if type(seed) is not int: raise ValueError(f'seed must be an integer, not {seed!r}')
     if progress_every is not None and (type(progress_every) is not int or progress_every < 1):
         raise ValueError(f'progress_every must be a positive integer, not {progress_every!r}')
+    if type(weight_diagnostics_shots) is not int or weight_diagnostics_shots < 0:
+        raise ValueError(f'weight_diagnostics_shots must be a nonnegative integer, not {weight_diagnostics_shots!r}')
+    cutoff = min(shots, weight_diagnostics_shots)
     started = monotonic(); failures = []; preparation_failed = False; baseline = None
     if isinstance(circuit, CompiledCircuit):
         fixed = [name for name, value in (('task', task), ('options', options), ('controllers', controllers),
@@ -429,20 +473,31 @@ def run(circuit, *, shots=1, seed=0, task=None, options=None, controllers=None,
             compiled = exc.compiled_task; preparation_failed = True
             failures.append(dict(phase='preparation', shot=None, type=type(exc).__name__, message=str(exc)))
     rng = Random(seed); batch = _native.make_file_batch()
+    if report_diagnostics and not cutoff and not preparation_failed:
+        _print_weight_diagnostics(shots, _native.file_batch_efficiency(batch))
     sampling_started = monotonic(); sampling_seconds = 0.; completed = 0
     compiled._configure_execution()
     try:
         while not preparation_failed and completed < shots:
-            count = min(progress_every or 4096, shots-completed)
+            # End a native batch at the cutoff without moving progress reports.
+            collect = completed < cutoff
+            remaining = (cutoff if collect else shots) - completed
+            interval = progress_every - completed % progress_every if progress_every else 4096
+            count = min(interval, remaining)
             try:
-                completed = _native.advance_file_batch(compiled._execution.handle, batch, rng, count)
+                completed = _native.advance_file_batch(compiled._execution.handle, batch, rng, count, collect)
             except (RuntimeError, ValueError, ArithmeticError, MemoryError) as exc:
-                completed = _native.file_batch_efficiency(batch)['completed']
-                failures.append(dict(phase='sampling', shot=completed, type=type(exc).__name__, message=str(exc))); break
-            if progress_every is not None:
+                failures.append(dict(phase='sampling', shot=None, type=type(exc).__name__, message=str(exc)))
+                break
+            report = report_diagnostics and completed == cutoff
+            progress = progress_every and (completed == shots or completed % progress_every == 0)
+            if report or progress:
                 sampling_seconds += monotonic()-sampling_started
-                _print_sampling_progress(completed, shots, compiled.options['history_sampler'],
-                                         _native.file_batch_efficiency(batch))
+                efficiency = _native.file_batch_efficiency(batch) if collect else None
+                if report:
+                    _print_weight_diagnostics(shots, efficiency)
+                if progress:
+                    _print_sampling_progress(completed, shots, compiled.options['history_sampler'], efficiency)
                 sampling_started = monotonic()
     finally:
         state = compiled._sync_execution()
@@ -452,6 +507,11 @@ def run(circuit, *, shots=1, seed=0, task=None, options=None, controllers=None,
     completed = summary.pop('completed')
     weights = _format_weight_summary(summary.pop('weights'), compiled.noise_schedule, compiled.options['history_sampler'])
     efficiency = summary.pop('efficiency'); records = summary.pop('sampled_records')
+    if failures and not preparation_failed:
+        failures[0]['shot'] = completed
+    if not cutoff:
+        weights['ess'] = None
+        efficiency.update(status='disabled', zero_weights=None, ess=None, ess_scientific=None)
     result = dict(schema_version=SCHEMA_VERSION, software_version=PACKAGE_VERSION,
         status='failed' if failures else 'complete', requested=shots, completed=completed,
         failed=0 if preparation_failed else len(failures),
@@ -526,7 +586,10 @@ def _summarize_run(result):
     details = [f"route {result['route']}"]
     if compilation.get('sampled_history'):
         details.append(f"history sampler {result['history_sampler']}")
-        if result['efficiency'].get('kappa') is not None: details.append(f"kappa {_number(result['efficiency']['kappa'])}")
+        efficiency = result['efficiency']
+        if efficiency.get('kappa') is not None:
+            scope = f" (first {efficiency['completed']} draws)" if efficiency['completed'] < result['completed'] else ''
+            details.append(f"kappa {_number(efficiency['kappa'])}{scope}")
     if result['sampling']['method'] == 'importance':
         details.append(f"importance sampling, proposal_scale {result['sampling']['proposal_scale']}")
     lines.append('  '+', '.join(details))
@@ -619,7 +682,9 @@ def _parser():
     run_command.add_argument('--shots', type=int, default=1, metavar='N', help='number of draws (default 1)')
     run_command.add_argument('--seed', type=int, default=0, metavar='N', help='random seed (default 0)')
     run_command.add_argument('--progress-every', type=int, metavar='N',
-                             help='print progress and kappa to standard error every N draws')
+                             help='print progress every N draws, including kappa while collecting diagnostics')
+    run_command.add_argument('--weight-diagnostics-shots', type=int, default=_DEFAULT_WEIGHT_DIAGNOSTICS_SHOTS,
+                             metavar='N', help='collect weight diagnostics on the first N draws (default %(default)s, 0 disables)')
     enumerate_command = command('enumerate', 'Sum every fault pattern up to a maximum weight exactly.',
                                 sampling=False, history_sampler=False)
     enumerate_command.add_argument('--max-weight', type=int, required=True, metavar='K',
@@ -651,8 +716,9 @@ def main(argv=None):
                                       max_branches=args.max_branches, include_patterns=args.include_patterns, **targets)
             lines = _summarize_enumeration(result)
         elif args.command == 'run':
-            result = run(circuit, shots=args.shots, seed=args.seed, options=options, sampling=sampling,
-                         progress_every=args.progress_every, **targets)
+            result = _run(circuit, shots=args.shots, seed=args.seed, options=options, controllers=controllers,
+                          sampling=sampling, progress_every=args.progress_every, report_diagnostics=True,
+                          weight_diagnostics_shots=args.weight_diagnostics_shots, **targets)
             lines = _summarize_run(result)
         elif args.command == 'compare-samplers':
             from .sampler_decision import compare_samplers

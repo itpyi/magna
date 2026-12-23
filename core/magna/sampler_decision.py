@@ -16,7 +16,7 @@ def compare_samplers(circuit, *, pilot_shots, seed=0, task=None, options=None,
     pilots = {}
     for method, pilot_seed in (('affine_support', seed), ('exact_marginal', seed+1)):
         configuration = dict(options or {}, history_sampler=method)
-        pilots[method] = run(circuit, shots=pilot_shots, seed=pilot_seed,
+        pilots[method] = run(circuit, shots=pilot_shots, seed=pilot_seed, weight_diagnostics_shots=pilot_shots,
             task=task, options=configuration, controllers=controllers,
             ideal_state=ideal_state, recovery=recovery, sampling=sampling)
     capped, born = pilots['affine_support'], pilots['exact_marginal']

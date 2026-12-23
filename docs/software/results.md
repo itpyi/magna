@@ -60,15 +60,24 @@ Read rare-event results from the scientific fields, and do not treat `null` as z
 
 ## Weights and efficiency
 
+Check how many draws the diagnostics cover before interpreting them.
+With the default settings, a successful 10,000-shot run reports `completed = 10000` for the estimates
+and `weights.completed = efficiency.completed = 1024` for the diagnostics.
+To check every draw, set [the diagnostic limit](sampling.md#weight-diagnostics) to the number of shots.
+If you set it to zero, both diagnostic counts are zero, the measurements are `null`,
+and `efficiency.status` is `"disabled"`.
+
 | Field | Meaning |
 |---|---|
 | `weights.mean` | Mean importance weight (1 under physical sampling with integrated histories) |
 | `weights.ess` | Effective sample size `(sum w)^2 / sum(w^2)` of the weights alone |
+| `efficiency.zero_weights` | Number of checked draws with zero weight. A draw rejected by postselection can still have positive weight. |
 | `efficiency.kappa` | Estimated variance of the conditional error under `affine_support` relative to `exact_marginal` with the same noise proposal; `null` when not estimable |
 | `history_sampler` | The configured history sampler, `affine_support` (default) or `exact_marginal`. It is reported for every run, but it draws bits only when `resources.compilation.sampled_history` is true |
 
-A weight ESS close to the shot count means the proposal did not distort the sample much;
-it is not by itself a precision guarantee for the error estimate.
+The mean weight should approach one as you collect more draws.
+A mean far from one is a reason to check the proposal with a longer pilot.
+Compare `weights.ess` with `weights.completed`. Even if they are close, rare errors can still go unobserved.
 Use the standard error of the quantity you care about.
 [Sampling methods](sampling.md) explains kappa and the choice of history sampler.
 
@@ -103,6 +112,6 @@ magna run physical.magna --task task.json --shots 10000 --progress-every 1000
 ```
 
 Progress lines go to standard error, so standard output keeps only the summary, or the JSON with `--json`.
-Each line shows the completed count and the running kappa estimate, followed by a reminder that
-high kappa favours `--history-sampler exact_marginal`.
-In Python pass `progress_every=1000` to `run`.
+In this example the first progress line includes kappa at draw 1,000.
+At draw 1,024 the CLI prints the weight summary. Later progress lines show the draw count and sampler.
+In Python pass `progress_every=1000` to `run` for progress lines. Python returns the diagnostics without printing the summary.

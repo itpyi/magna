@@ -75,7 +75,7 @@ a factor `p/q` when its error occurs and `(1-p)/(1-q)` when it does not.
 The product over categories is the draw's noise weight `w`.
 Estimates are `mean(w * acceptance)` and `mean(w * error)`, and the conditional error is their ratio.
 Weighted acceptance is not clipped: finite-sample estimates can exceed one even for an always-accepted task.
-`weights.ess` reports `(sum w)^2 / sum(w^2)`.
+`weights.ess` reports `(sum w)^2 / sum(w^2)` over the draws used for [weight diagnostics](#weight-diagnostics).
 
 ### Choosing the scale
 
@@ -108,19 +108,54 @@ With `affine_support`, the complete weight of a draw is the noise weight times t
 `weights.ess` includes both factors. A history whose proposal lands on an interference zero
 contributes zero weight and stays in the averages.
 
+## Weight diagnostics
+
+By default, a CPU run checks the weights of its first 1,024 draws, or every draw in a shorter run.
+All draws count toward your estimates and standard errors, including draws with zero acceptance.
+For example, this run uses 10,000 draws in total and checks the weights of the first 500.
+
+```python
+from magna import run
+
+checked = run("physical.magna", task="task.json", shots=10_000, weight_diagnostics_shots=500)
+print(checked["completed"])             # 10000 on success
+print(checked["weights"]["completed"])  # 500 on success
+```
+
+Use `--weight-diagnostics-shots 500` with `magna run` for the same setting.
+Choose a nonnegative integer. The limit applies to one call, even if you reuse a compiled circuit.
+
+| What you need | Value |
+|---|---|
+| An early check of the weights | Omit the option or choose how many draws to check |
+| Estimates and standard errors only | `0` |
+| Weight statistics over the entire run, as in earlier versions | The same number as `shots` or more |
+
+Once the checks end, magna can skip the likelihood calculation for draws with exactly zero acceptance.
+It still applies every weight needed by the estimator.
+The sampling probabilities and the decoder inputs stay the same.
+With `affine_support`, fewer queries may be needed, so a run with a query or time limit may complete more draws.
+
+Compare the effective sample size with the number of draws checked.
+A low value suggests a few draws carry much of the weight.
+Even a high value and a small standard error can miss rare failures that have yet to appear.
+See [reading the results](results.md#weights-and-efficiency) for the fields to check.
+
 ### Kappa and progress
 
 ```sh
 magna run physical.magna --task task.json --shots 10000 --progress-every 1000
 ```
 
-Each progress line reports *kappa*: the estimated variance of the current conditional error
-under `affine_support` relative to `exact_marginal` with the same noise proposal.
-Kappa 3 means roughly three times as many draws are needed for the same precision;
-per-draw time is a separate factor.
-The final result carries `efficiency.kappa` with its components and a `status`.
-Kappa is `null` when fewer than two draws completed, acceptance is zero, or the diagnostic cannot be formed.
-It is a running point estimate, not a confidence bound.
+While diagnostics are active, progress lines include *kappa*.
+It estimates how much variance the conditional error has under `affine_support` relative to
+`exact_marginal` with the same noise proposal.
+A kappa of 3 suggests that `affine_support` needs about three times as many draws for the same precision.
+The time per draw can differ too.
+
+Once diagnostics finish, `efficiency.kappa` keeps its value and progress reports continue without kappa.
+If the checked draws give no acceptance, too few observations or no residual variance,
+kappa is `null`. See `efficiency.status` for the reason.
 
 ### Pilot comparison
 
@@ -137,7 +172,8 @@ pilot = compare_samplers("physical.magna", task="task.json", pilot_shots=256, se
 print(pilot["gamma"], pilot["recommended_sampler"])
 ```
 
-The pilot runs the requested number of draws with each method, using seeds `seed` and `seed + 1`.
+The pilot collects diagnostics on every draw of both methods, using seeds `seed` and `seed + 1`.
+The reported times include that work. A production run with fewer diagnostic draws may have different costs.
 Gamma is kappa times the affine-support time per draw divided by the exact-marginal time per draw;
 above one it favours `exact_marginal`.
 The recommendation is advice only. The next production run uses whatever you configure.

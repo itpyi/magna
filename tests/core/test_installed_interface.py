@@ -303,7 +303,7 @@ assert mixed['estimates']['error'] == .5, mixed
             if source.is_file(): shutil.copy2(source, self.directory / source.name)
         document = (ROOT / 'docs/software/sampling.md').read_text()
         examples = re.findall(r"```python\n(.*?)```", document, re.S)
-        self.assertEqual(len(examples), 3)
+        self.assertEqual(len(examples), 4)
         self.python('''
 import importlib.abc, sys
 class NoProtocolImports(importlib.abc.MetaPathFinder):
@@ -314,6 +314,8 @@ sys.meta_path.insert(0, NoProtocolImports())
 import magna
 assert 'site-packages' in magna.__file__
 ''' + '\n'.join(examples) + '''
+assert checked['completed'] == 10000, checked
+assert checked['weights']['completed'] == checked['efficiency']['completed'] == 500, checked
 assert result['status'] == 'complete', result
 assert result['sampling']['tilted_categories'] == 1, result
 assert 0 < result['weights']['ess'] <= 1000, result
@@ -323,11 +325,14 @@ assert abs(result['estimates']['acceptance'] - 1) < 4 * result['standard_errors'
         binary = Path(INSTALLED_PYTHON).parent / 'magna'
         env = dict(os.environ); env.pop('PYTHONPATH', None)
         process = subprocess.run([str(binary), 'run', 'physical.magna', '--task', 'task.json',
-            '--sampling', 'sampling.json', '--shots', '64', '--seed', '7', '--json'],
+            '--sampling', 'sampling.json', '--shots', '64', '--seed', '7',
+            '--weight-diagnostics-shots', '17', '--json'],
             cwd=self.directory, env=env, text=True, capture_output=True, timeout=60)
         self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
         result = json.loads(process.stdout)
         self.assertEqual(result['completed'], 64)
+        self.assertEqual(result['weights']['completed'], 17)
+        self.assertIn('Weight diagnostics completed (17 of 64 shots)', process.stderr)
         self.assertEqual(result['sampling']['method'], 'importance')
 
     def test_installed_low_weight_enumeration(self):
