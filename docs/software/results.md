@@ -72,11 +72,12 @@ With 0, both counts are zero, the measurements are `null` and `efficiency.status
 | `weights.mean` | Mean importance weight (1 under physical sampling with integrated histories) |
 | `weights.ess` | Effective sample size `(sum w)^2 / sum(w^2)` of the weights alone |
 | `efficiency.zero_weights` | Number of covered draws with zero weight. A draw rejected by postselection can still have positive weight. |
-| `efficiency.kappa` | Estimated variance of the conditional error under `affine_support` relative to `exact_marginal` with the same noise proposal; `null` when it cannot be computed, with the [reason](sampling.md#kappa-and-progress) in `efficiency.status` |
+| `efficiency.kappa` | For a run with `affine_support`, the estimated variance of the conditional error relative to `exact_marginal` with the same noise proposal; 1 for a run with `exact_marginal`; `null` when it cannot be computed, with the [reason](sampling.md#kappa-and-progress) in `efficiency.status` |
 | `history_sampler` | The configured history sampler, `affine_support` (default) or `exact_marginal`. It is reported for every run, but it draws bits only when `resources.compilation.sampled_history` is true |
 
-The mean weight should be close to one, and `weights.ess` should not be far below `weights.completed`.
-Good values do not guarantee a precise error estimate, because rare errors can still go unobserved.
+The expected mean weight is one. A `weights.ess` far below `weights.completed` means a few draws carry most of the weight.
+Neither value measures the precision of the error estimate: a useful proposal for rare errors can have a low ESS,
+and a run with a high ESS can miss rare errors altogether.
 Judge precision by the standard error of the quantity you care about.
 [Sampling methods](sampling.md) explains kappa and the choice of history sampler.
 

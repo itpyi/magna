@@ -111,7 +111,7 @@ contributes zero weight and stays in the averages.
 ## Weight diagnostics
 
 Importance sampling and the `affine_support` history sampler give each draw a weight.
-If a few draws carry most of the total weight, the estimates are less precise than the number of draws suggests.
+If a few draws carry most of the total weight, the estimates and their standard errors can be unreliable.
 Weight diagnostics help you notice this early, so you can change the proposal before a long run.
 
 `magna run` prints them to standard error once it has enough draws:
@@ -126,13 +126,15 @@ Weight diagnostics completed (1,024 of 2,000 shots)
 
 | Line | How to read it |
 |---|---|
-| Mean weight | Should be close to 1. If it is far from 1, try a longer pilot or a smaller `proposal_scale`. |
-| Weight ESS | Effective sample size: roughly how many equally weighted draws these are worth. A small percentage means a few draws dominate. |
+| Mean weight | Its expected value is 1. If it is far from 1, try a longer pilot or, with importance sampling, a `proposal_scale` closer to 1. |
+| Weight ESS | Effective sample size: how evenly the weight is spread over the draws. A small percentage means a few draws carry most of it. |
 | Zero weights | Draws whose weight is exactly zero. They stay in the averages. A draw rejected by postselection can still have a positive weight. |
-| Kappa | Compares the two history samplers; see [kappa](#kappa-and-progress). `N/A` comes with the reason. |
+| Kappa | With `affine_support`, compares it with `exact_marginal`; see [kappa](#kappa-and-progress). `N/A` comes with the reason. |
 
 If your run uses physical sampling and samples no measurement bits, every weight is 1 and you can ignore this summary.
-Good diagnostics do not guarantee a precise result: a rare failure that no draw has hit yet leaves no trace in them.
+Do not choose a proposal by its ESS alone. For rare failures, a proposal with a lower ESS can give a much smaller standard error,
+so compare the standard error of your target quantity at equal computation time.
+A high ESS does not guarantee a precise result either: a rare failure that no draw has hit yet leaves no trace in the weights.
 
 ### Choosing how many draws to cover
 
@@ -172,12 +174,13 @@ may complete more draws with fewer diagnostics.
 magna run physical.magna --task task.json --shots 10000 --progress-every 1000
 ```
 
-*Kappa* estimates the variance of the conditional error with `affine_support` divided by
-its variance with `exact_marginal`, for the same noise proposal.
+For a run with `affine_support`, *kappa* estimates the variance of its conditional error estimate divided by
+the variance `exact_marginal` would give with the same noise proposal.
 A kappa of 3 means `affine_support` needs about three times as many draws for the same precision.
 The time per draw can differ too; the pilot below takes both into account.
 Kappa is an estimate from the draws covered by weight diagnostics, not a bound.
-It says nothing useful for a run that samples no measurement bits.
+With `exact_marginal`, or when a run samples no measurement bits, kappa is 1 whenever it can be computed
+and says nothing about which sampler is better.
 
 Progress lines show kappa while weight diagnostics are being collected.
 Later lines show only the draw count and the history sampler.
@@ -190,7 +193,7 @@ When kappa cannot be computed it is `null`, and `efficiency.status` gives the re
 | `insufficient_samples` | Fewer than two draws were covered |
 | `zero_acceptance` | None of the covered draws was accepted |
 | `zero_residual_variance` | All accepted draws had the same conditional error, for example because none contained a harmful fault |
-| `diagnostic_range_exceeded` | A value is too large or too small for an ordinary floating-point number |
+| `diagnostic_range_exceeded` | A value needed to compute or report kappa is outside the supported numerical range |
 | `disabled` | Weight diagnostics are turned off |
 
 ### Pilot comparison
