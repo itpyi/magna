@@ -123,9 +123,9 @@ POSTSELECT !ctrl[7]
 ```
 
 Rejected draws remain in the statistics with zero accepted mass.
-When a draw is certain to be rejected whatever the remaining decoders return, `run` can skip those calls,
-so a decoder may run in only some of the draws.
-[Skipped decoder calls](sampling.md#skipped-decoder-calls) lists when this happens and how to keep every call.
+If the draw already contradicts a `POSTSELECT` condition, `run` can skip the remaining decoder calls,
+so your decoder may run in only some of the draws.
+[Skipped decoder calls](sampling.md#skipped-decoder-calls) says when this happens and how to keep every call.
 
 Acceptance and error are independent: `POSTSELECT` defines what counts
 as accepted, and the [task](tasks.md#choose-the-error-definition) defines what counts as wrong.

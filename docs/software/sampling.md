@@ -110,25 +110,31 @@ contributes zero weight and stays in the averages.
 
 ### Skipped decoder calls
 
-A draw can become certain to fail postselection before all decoders have run.
-With `affine_support`, `run` on the CPU can notice this, skip the remaining decoder calls
-and count the draw as rejected. The proposal distribution at each call stays the same.
-The estimates stay unbiased, and rejected draws stay in the averages.
-For a stopped draw, weight diagnostics cover the faults and the part of the history already sampled.
-This can change the reported mean weight and effective sample size.
+Faults, reported flips and earlier decisions can contradict a `POSTSELECT` condition
+whatever the remaining decoders return.
+With `affine_support`, `run` on the CPU checks for this before each decoder call.
+When it finds a contradiction, it skips the remaining calls and counts the draw as rejected.
 
-This can happen in tasks that meet all of these conditions:
+It does this for tasks that meet all of these conditions:
 
 - The circuit has a `POSTSELECT` condition and at least one external decoder.
 - Every external decoder call reads at least one measurement bit that the bits read by earlier calls do not determine.
 - The task requests no `sample_records`.
 - The circuit has no [conditional error channels](noise.md#conditional-error-channels), and the task has no terminal recovery.
 
-This saves the most time when many draws are rejected and the decoders are slow.
-When few draws are rejected, the extra checks can make a run slower.
+What this means for your run:
 
-A decoder may therefore run in only some of the draws.
-Do not use it to count draws or to log every history, and expect no error message from a call that was skipped.
+- **Estimates** stay unbiased. Skipped draws count toward `shots` and stay in the averages with zero accepted mass.
+- **Resources** stay the same. The prepared networks and the [resource report](options.md#reading-the-resource-report) do not depend on it.
+- **Run time** falls most when many draws are stopped and the decoders are slow. When few are stopped, expect about the same time.
+- **Weight diagnostics** count only the part of a stopped draw that was sampled,
+  so the mean weight and effective sample size can differ from a run that makes every call.
+- **Your decoder** may run in only some of the draws. Do not use it to count draws or to log every history.
+  A skipped call cannot report an error.
+
+The check does not find every rejected draw. A draw can make all its calls
+and still have zero acceptance, for example because of quantum interference.
+
 If you need every call, do one of the following:
 
 - add a measurement record to `sample_records`;
@@ -136,7 +142,7 @@ If you need every call, do one of the following:
 - draw one at a time with `CompiledCircuit.sample`.
 
 [Exact enumeration](enumeration.md) and the [CUDA sampler](cuda.md) do not skip decoder calls this way.
-[Compilation and sampling](architecture/compiler.md#stopping-a-draw-early) explains how a draw is stopped early.
+[Compilation and sampling](architecture/compiler.md#stopping-a-draw-early) explains how the check works.
 
 ## Weight diagnostics
 

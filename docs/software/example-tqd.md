@@ -131,6 +131,8 @@ Four draws only check that the decoder bindings work; estimates need many more s
 
 Table I of the accompanying paper lists the circuit sizes, representation ranks
 and sampling times of the three tasks.
+To check the ranks, read `reference_terms` in the [inspect report](architecture/compiler.md#reading-the-inspect-report):
+it is 4 for the fidelity network, 2 for acceptance and 1 for sampling at all three sizes.
 Each draw calls the decoder once per colour and round; `timings.decoder_seconds` reports
 the time spent in Python. The draw loop is otherwise native and the prepared resources are
 reused across draws.

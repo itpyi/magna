@@ -32,7 +32,8 @@ the [operation-level API](operations.md) and the [exact value types](values.md) 
    history and reweights the draw exactly, and `exact_marginal` draws each bit from its exact
    conditional probability. The sampler then calls the decoder and transports
    faults and decisions as Pauli updates onto the prepared networks. The draw's acceptance and
-   error masses are then exact contractions of the terminal networks. Contributions and weights
+   error masses are then exact contractions of the terminal networks. On the CPU, `run` can
+   [stop a draw early](compiler.md#stopping-a-draw-early) when postselection can no longer succeed. Contributions and weights
    accumulate into the estimates, standard errors and efficiency diagnostics.
    **Enumerate** replaces the random draw by an exhaustive walk over low-weight fault patterns
    and all reachable decoder histories, summing the same exact contributions.
