@@ -99,6 +99,7 @@ The pull request template asks for the following.
 
 1. **CI.** Every push builds and tests on Linux and macOS with Python 3.11 and 3.14,
    and tests an installed wheel. A first-time contributor's CI starts after a maintainer approves it.
+   If GitHub cannot assign a hosted Mac, a maintainer can [verify macOS locally](#local-macos-verification).
 2. **Review summary.** CI also compares the description with the changed files and lists anything left open,
    such as a file outside the declared scope. It never blocks a pull request, and editing the description reruns it.
    To read it, open **Details** next to the *Review summary* check, then **Summary**.
@@ -115,6 +116,46 @@ The pull request template asks for the following.
    Benchmarks you run yourself are welcome as additional information.
 6. **Merge.** Pull requests are squash-merged, so each becomes one commit on `main`.
    [RELEASING.md](RELEASING.md) explains how merged changes become a release.
+
+## Local macOS verification
+
+Hosted tests are the default. For a pull request, **Check macOS runner availability**
+can request local verification only after Linux passes and GitHub explicitly reports
+that the macOS job never acquired a runner and ran no steps.
+Manual cancellations, superseded runs, build failures and test timeouts do not qualify.
+If the check cannot confirm a shortage, rerun the macOS job or fix the failure.
+
+A member of the `magna-release` team can complete the verification.
+
+1. Open the check summary and note the PR head, tested merge and hosted job.
+   Review the changes before running them. Use a disposable Apple silicon Mac or macOS VM
+   with no personal files, credentials or access to private services.
+   The helper clears inherited environment variables and uses fresh directories,
+   but a virtual environment alone cannot isolate untrusted code.
+2. From a trusted checkout of `main` on that machine, run the following command with the PR number.
+   Git, Apple clang and arm64 `python3.11`, `python3.12` and `python3.14` must be on `PATH`.
+
+   ```sh
+   ./scripts/check_macos.sh --pr 36
+   ```
+
+   The helper fetches the PR merge commit and builds a fresh Python 3.12 wheel.
+   It tests the installation with the example decoder plugin, then rebuilds from source
+   and runs the current suite with Stim on Python 3.11 and 3.14.
+   Each suite has its own checkout, virtual environment and log in the printed directory.
+3. Check the logs, skips, machine details and commit IDs against the check summary.
+   A failed or incomplete run cannot produce a passing report.
+   Post the contents of `report.md` as a new PR comment from your own GitHub account.
+   Review the report for sensitive information before posting. Keep raw logs local.
+4. In the same Actions run, select **Review deployments**, approve **macos-verification**
+   and check the **Tests passed** summary for the link to your report.
+   A new commit, changed merge or new macOS attempt requires fresh verification.
+   The hosted job remains cancelled. Linux tests and the documentation build remain required.
+
+The repository environment `macos-verification` requires a reviewer from
+`Qosmos-Technology/magna-release`, disallows administrator bypass and needs no secrets.
+The approval job never checks out the PR. The final check matches the report author to
+the environment approval and verifies all three suites for this revision and attempt.
 
 ## License
 
