@@ -30,7 +30,10 @@ run: complete, 2000 of 2000 draws, seed 7
 
 `--json` prints the full JSON result instead, and `--output FILE` also writes it to a file.
 Scripts that read the result should use one of these two options.
-Progress reports go to standard error.
+
+`magna run` also prints a few lines of [weight diagnostics](sampling.md#weight-diagnostics) before this summary,
+or a one-line notice when you turn them off.
+They go to standard error, as do progress reports, so they never mix with the result on standard output.
 
 ## Options
 
@@ -54,7 +57,8 @@ Options of individual commands:
 | `--history-sampler NAME` | validate, inspect, run | `affine_support` (default) or `exact_marginal`; overrides the options file |
 | `--shots N` | run | Number of draws (default 1) |
 | `--seed N` | run, compare-samplers | Random seed (default 0) |
-| `--progress-every N` | run | Print progress and kappa every N completed draws |
+| `--weight-diagnostics-shots N` | run | Compute [weight diagnostics](sampling.md#weight-diagnostics) from the first N draws (default 1024); 0 turns them off |
+| `--progress-every N` | run | Print progress every N completed draws, with kappa while weight diagnostics are being collected |
 | `--pilot-shots N` | compare-samplers | Draws per history sampler (at least 2); required |
 | `--max-weight K` | enumerate | Maximum number of faults per pattern; required |
 | `--max-patterns N` | enumerate | Pattern budget (default 100000) |

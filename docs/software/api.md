@@ -24,7 +24,7 @@ result = run(compiled, shots=1000, seed=7)
 | `parse_circuit(text, *, controllers=None, source="<string>", max_instructions=1000000, max_qubits=65536)` | A `CircuitFile` from text; a file that exceeds either budget raises `ResourceLimit` |
 | `load_controllers(path)` | A `ControllerRegistry` from a bindings JSON |
 | `compile_circuit(circuit, *, task=None, options=None, controllers=None, ideal_state=None, recovery=None, sampling=None)` | A `CompiledCircuit` with all queries prepared |
-| `run(circuit, *, shots=1, seed=0, task=None, options=None, controllers=None, ideal_state=None, recovery=None, sampling=None, progress_every=None)` | A [result](results.md) dictionary; `circuit` may also be a `CompiledCircuit` |
+| `run(circuit, *, shots=1, seed=0, task=None, options=None, controllers=None, ideal_state=None, recovery=None, sampling=None, progress_every=None, weight_diagnostics_shots=1024)` | A [result](results.md) dictionary; `circuit` may also be a `CompiledCircuit` |
 | `enumerate_errors(circuit, *, max_weight, task=None, ideal_state=None, recovery=None, controllers=None, options=None, max_patterns=100000, max_branches=4096, max_record_bits=64, include_patterns=False)` | An [enumeration result](enumeration.md) |
 | `compare_samplers(circuit, *, pilot_shots, seed=0, task=None, options=None, controllers=None, ideal_state=None, recovery=None, sampling=None)` | A pilot report with `gamma` and `recommended_sampler` |
 
@@ -32,6 +32,8 @@ Argument conventions:
 
 - `circuit` is a path or a `CircuitFile`; `controllers` is needed only when passing a path and the circuit uses external functions.
 - `run` also takes a `CompiledCircuit`, which already fixes the task, options, controllers, targets and sampling; leave those arguments out. Repeated runs reuse its preparation, and each result counts only the work of its own call.
+- `weight_diagnostics_shots` is the number of draws, counted from the start of each call, that [weight diagnostics](sampling.md#weight-diagnostics) cover.
+  Use 0 to turn them off, or `shots` to cover every draw. Estimates and standard errors always use every completed draw.
 - `task` is a dictionary or a JSON path. Paths inside a task JSON are relative to that file.
 - `ideal_state` and `recovery` are paths, `CircuitFile` objects, or (for `ideal_state`) an object `{"circuit": ..., "outputs": [...], "postselection": {...}}`. Give each in the task or as an argument, not both. Paths passed as arguments are relative to the working directory.
 - `sampling` is a dictionary or JSON path: `{"method": "physical"}` or `{"method": "importance", "proposal_scale": "10"}`.

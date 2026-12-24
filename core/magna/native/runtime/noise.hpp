@@ -279,7 +279,33 @@ struct FileNoiseDraw {
     FileFraction weight{Integer(1)};
     std::optional<std::pair<double, int64_t>> scientific_weight;
 };
-inline FileNoiseDraw draw_noise(const FileNoisePlan& plan, uint64_t seed, bool sparse, bool skip_conditional = false) {
+// The sampled actions and these counts can be used separately. In a batch
+// without diagnostics the likelihood product can wait until acceptance is known.
+struct NoiseCounts {
+    std::vector<size_t> counts, present;
+    template<class Draw>
+    void complete(const FileNoisePlan& plan, Draw& out) const {
+        for(size_t j = 0; j < present.size(); j++) {
+            const auto& f = plan.count_weights[j][present[j]];
+            if(j == 0) out.weight = f;
+            else {
+                out.weight.n = out.weight.n * f.n;
+                out.weight.d = out.weight.d * f.d;
+            }
+        }
+        for(size_t j = 0; j < counts.size(); j++)
+            for(size_t n = counts[j], bit = 0; n; n >>= 1, bit++)
+                if(n & 1) {
+                    const auto& f = plan.factor_powers[j][bit];
+                    out.weight.n = out.weight.n * f.n;
+                    out.weight.d = out.weight.d * f.d;
+                }
+        if(plan.factor_powers.empty()) out.scientific_weight = std::pair<double, int64_t>{0.5, 1};
+        else if(!plan.count_scientific.empty()) out.scientific_weight = plan.count_scientific[present[0]];
+    }
+};
+inline FileNoiseDraw draw_noise(const FileNoisePlan& plan, uint64_t seed, bool sparse, bool skip_conditional = false,
+        NoiseCounts* pending = nullptr) {
     if(sparse && !plan.has_actions) throw std::invalid_argument("noise action table required");
     Mt19937_64 rng(seed);
     FileNoiseDraw out;
@@ -321,23 +347,9 @@ inline FileNoiseDraw draw_noise(const FileNoisePlan& plan, uint64_t seed, bool s
     // Groups may interleave in the source. Preserve original action order,
     // including arbitrary ordered Pauli products and report flips.
     if(sparse) std::sort(out.selected.begin(), out.selected.end());
-    for(size_t j = 0; j < present.size(); j++) {
-        const auto& f = plan.count_weights[j][present[j]];
-        if(j == 0) out.weight = f;
-        else {
-            out.weight.n = out.weight.n * f.n;
-            out.weight.d = out.weight.d * f.d;
-        }
-    }
-    for(size_t j = 0; j < counts.size(); j++)
-        for(size_t n = counts[j], bit = 0; n; n >>= 1, bit++)
-            if(n & 1) {
-                const auto& f = plan.factor_powers[j][bit];
-                out.weight.n = out.weight.n * f.n;
-                out.weight.d = out.weight.d * f.d;
-            }
-    if(plan.factor_powers.empty()) out.scientific_weight = std::pair<double, int64_t>{0.5, 1};
-    else if(!plan.count_scientific.empty()) out.scientific_weight = plan.count_scientific[present[0]];
+    NoiseCounts likelihood{std::move(counts), std::move(present)};
+    if(pending) *pending = std::move(likelihood);
+    else likelihood.complete(plan, out);
     return out;
 }
 

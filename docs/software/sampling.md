@@ -75,7 +75,7 @@ a factor `p/q` when its error occurs and `(1-p)/(1-q)` when it does not.
 The product over categories is the draw's noise weight `w`.
 Estimates are `mean(w * acceptance)` and `mean(w * error)`, and the conditional error is their ratio.
 Weighted acceptance is not clipped: finite-sample estimates can exceed one even for an always-accepted task.
-`weights.ess` reports `(sum w)^2 / sum(w^2)`.
+`weights.ess` reports `(sum w)^2 / sum(w^2)` over the draws covered by [weight diagnostics](#weight-diagnostics).
 
 ### Choosing the scale
 
@@ -108,19 +108,93 @@ With `affine_support`, the complete weight of a draw is the noise weight times t
 `weights.ess` includes both factors. A history whose proposal lands on an interference zero
 contributes zero weight and stays in the averages.
 
+## Weight diagnostics
+
+Importance sampling and the `affine_support` history sampler give each draw a weight.
+If a few draws carry most of the total weight, the estimates and their standard errors can be unreliable.
+Weight diagnostics help you notice this early, so you can change the proposal before a long run.
+
+`magna run` prints them to standard error once it has enough draws:
+
+```text
+Weight diagnostics completed (1,024 of 2,000 shots)
+  Mean weight     1.00473
+  Weight ESS      927.8 / 1,024 (90.6%)
+  Zero weights    0 / 1,024 (0.0%)
+  Kappa           1
+```
+
+| Line | How to read it |
+|---|---|
+| Mean weight | Its expected value is 1. If it is far from 1, try a longer pilot or, with importance sampling, a `proposal_scale` closer to 1. |
+| Weight ESS | Effective sample size: how evenly the weight is spread over the draws. A small percentage means a few draws carry most of it. |
+| Zero weights | Draws whose weight is exactly zero. They stay in the averages. A draw rejected by postselection can still have a positive weight. |
+| Kappa | With `affine_support`, compares it with `exact_marginal`; see [kappa](#kappa-and-progress). `N/A` comes with the reason. |
+
+If your run uses physical sampling and samples no measurement bits, every weight is 1 and you can ignore this summary.
+Do not choose a proposal by its ESS alone. For rare failures, a proposal with a lower ESS can give a much smaller standard error,
+so compare the standard error of your target quantity at equal computation time.
+A high ESS does not guarantee a precise result either: a rare failure that no draw has hit yet leaves no trace in the weights.
+
+### Choosing how many draws to cover
+
+By default the diagnostics cover the first 1,024 draws, or every draw of a shorter run.
+Covering more draws can make a run slower, most of all when importance sampling rejects many draws,
+because magna must then compute the weight of rejected draws too.
+
+| What you need | `weight_diagnostics_shots` |
+|---|---|
+| An early look at the weights | Leave it out, or give a number of draws |
+| Only estimates and standard errors | `0` |
+| Weight statistics for the whole run | The same number as `shots` |
+
+These draws are part of the run, not extra ones.
+This run makes 10,000 draws, all of which count toward the estimates and standard errors,
+and computes weight diagnostics from the first 500:
+
+```python
+from magna import run
+
+checked = run("physical.magna", task="task.json", shots=10_000, weight_diagnostics_shots=500)
+print(checked["completed"])             # 10000 on success
+print(checked["weights"]["completed"])  # 500 on success
+```
+
+On the command line, use `--weight-diagnostics-shots 500`.
+In Python, `run` prints no summary; read the same numbers from the [result](results.md#weights-and-efficiency).
+The [CUDA sampler](cuda.md) does not report weight diagnostics.
+
+The setting does not change which faults and measurement bits are drawn.
+With `affine_support` it can change the number of queries, so a run that stops at a query or time limit
+may complete more draws with fewer diagnostics.
+
 ### Kappa and progress
 
 ```sh
 magna run physical.magna --task task.json --shots 10000 --progress-every 1000
 ```
 
-Each progress line reports *kappa*: the estimated variance of the current conditional error
-under `affine_support` relative to `exact_marginal` with the same noise proposal.
-Kappa 3 means roughly three times as many draws are needed for the same precision;
-per-draw time is a separate factor.
-The final result carries `efficiency.kappa` with its components and a `status`.
-Kappa is `null` when fewer than two draws completed, acceptance is zero, or the diagnostic cannot be formed.
-It is a running point estimate, not a confidence bound.
+For a run with `affine_support`, *kappa* estimates the variance of its conditional error estimate divided by
+the variance `exact_marginal` would give with the same noise proposal.
+A kappa of 3 means `affine_support` needs about three times as many draws for the same precision.
+The time per draw can differ too; the pilot below takes both into account.
+Kappa is an estimate from the draws covered by weight diagnostics, not a bound.
+With `exact_marginal`, or when a run samples no measurement bits, kappa is 1 whenever it can be computed
+and says nothing about which sampler is better.
+
+Progress lines show kappa while weight diagnostics are being collected.
+Later lines show only the draw count and the history sampler.
+The result keeps the last value in `efficiency.kappa`.
+When kappa cannot be computed it is `null`, and `efficiency.status` gives the reason:
+
+| `efficiency.status` | Reason |
+|---|---|
+| `no_error_metric` | The task defines no error |
+| `insufficient_samples` | Fewer than two draws were covered |
+| `zero_acceptance` | None of the covered draws was accepted |
+| `zero_residual_variance` | All accepted draws had the same conditional error, for example because none contained a harmful fault |
+| `diagnostic_range_exceeded` | A value needed to compute or report kappa is outside the supported numerical range |
+| `disabled` | Weight diagnostics are turned off |
 
 ### Pilot comparison
 
@@ -138,6 +212,8 @@ print(pilot["gamma"], pilot["recommended_sampler"])
 ```
 
 The pilot runs the requested number of draws with each method, using seeds `seed` and `seed + 1`.
+Weight diagnostics cover every pilot draw and count toward the reported times,
+so a production run with the default setting can be faster per draw.
 Gamma is kappa times the affine-support time per draw divided by the exact-marginal time per draw;
 above one it favours `exact_marginal`.
 The recommendation is advice only. The next production run uses whatever you configure.

@@ -20,8 +20,10 @@ python scripts/run_task.py examples/bh2-T --shots 1024 --seed 7 --output bh2.jso
 
 `scripts/run_task.py` reads the directory's `run.json`, registers any local decoder listed in
 `controllers.json`, and calls the public `run` function. It contains no protocol-specific code.
-Override the shot count, seed and history sampler on the command line; `--progress-every N`
-prints progress with kappa. The exit status is 0 when the result is complete.
+You can override the shot count, seed and history sampler on the command line.
+Use `--weight-diagnostics-shots N` to change how many draws [weight diagnostics](sampling.md#weight-diagnostics) cover.
+`--progress-every N` prints progress, with kappa while they are being collected.
+The exit status is 0 when the result is complete.
 
 To run a task outside the repository, copy its directory and `scripts/run_task.py`
 next to an installed simulator, install the task's `requirements.txt`, and run:

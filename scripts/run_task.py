@@ -32,10 +32,13 @@ def main():
     parser.add_argument('--seed', type=int)
     parser.add_argument('--history-sampler', choices=('affine_support', 'exact_marginal'))
     parser.add_argument('--progress-every', type=int)
+    parser.add_argument('--weight-diagnostics-shots', type=int)
     parser.add_argument('--output', type=Path)
     args = parser.parse_args()
     from magna import run
     circuit, settings, config = load(args.directory)
+    if args.weight_diagnostics_shots is not None:
+        settings['weight_diagnostics_shots'] = args.weight_diagnostics_shots
     if args.history_sampler:
         settings['options']['history_sampler'] = args.history_sampler
     result = run(circuit, shots=args.shots if args.shots is not None else config.get('shots', 1024),

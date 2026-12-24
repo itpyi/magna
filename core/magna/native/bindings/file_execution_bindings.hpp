@@ -436,7 +436,8 @@ PyObject* make_file_batch(PyObject*, PyObject*) {
 PyObject* advance_file_batch(PyObject*, PyObject* args) {
     try {
         PyObject *cap, *raw_batch, *rng, *raw_count;
-        if(!PyArg_ParseTuple(args, "OOOO", &cap, &raw_batch, &rng, &raw_count)) return nullptr;
+        int diagnostics = 1;
+        if(!PyArg_ParseTuple(args, "OOOO|p", &cap, &raw_batch, &rng, &raw_count, &diagnostics)) return nullptr;
         auto* owner = execution_handle(cap);
         auto* batch = file_batch_handle(raw_batch);
         if(!owner || !batch) return nullptr;
@@ -449,7 +450,7 @@ PyObject* advance_file_batch(PyObject*, PyObject* args) {
             native_work([&]() {
                 SignalCheck signals;
                 for(size_t j = 0; j < count; j++) {
-                    batch->add(owner->run->sample(hooks));
+                    batch->sample(*owner->run, hooks, diagnostics);
                     signals();
                 }
                 return 0;

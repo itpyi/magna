@@ -65,6 +65,12 @@ The enumeration result and the `magna validate` report carry the same version.
 | `failures` | List of `{phase, shot, type, message}` |
 | `sampled_records` | Per-draw values of the task's `sample_records`, or `null` |
 
+`weights.completed` and `efficiency.completed` count the draws covered by [weight diagnostics](sampling.md#weight-diagnostics):
+the smaller of `weight_diagnostics_shots` (default 1,024) and the top-level `completed`, also when a run fails part way.
+The estimates and standard errors use every completed draw.
+With `weight_diagnostics_shots=0` both counts are zero, `efficiency.status` is `"disabled"`,
+and the measurements, including `zero_weights` and the scientific fields, are `null`.
+
 See [running and reading results](results.md).
 
 Version 2 renamed `sampling.born_records` to `sampling.exact_marginal_records` and

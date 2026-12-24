@@ -38,7 +38,8 @@ magna run example.magna --shots 8 --seed 7 --output result.json
 No task file is needed yet: by default every qubit is output and no error is defined.
 The steps below add one.
 
-The summary starts with `run: complete, 8 of 8 draws, seed 7` and an acceptance of 0.853553.
+`run` first prints a few lines of [weight diagnostics](sampling.md#weight-diagnostics), which you can ignore here.
+The summary follows. It starts with `run: complete, 8 of 8 draws, seed 7` and an acceptance of 0.853553.
 In `result.json`, `estimates.acceptance` is `0.8535533905932737`, which is `(2 + sqrt(2)) / 4`.
 `standard_errors.acceptance` is zero: the circuit has no error channels and no decoder,
 so every draw evaluates the same exact amplitude.

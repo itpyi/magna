@@ -60,16 +60,25 @@ Read rare-event results from the scientific fields, and do not treat `null` as z
 
 ## Weights and efficiency
 
+These fields come from [weight diagnostics](sampling.md#weight-diagnostics),
+which by default cover only the first 1,024 draws. The estimates always use every completed draw.
+A successful 10,000-shot run therefore reports `completed` 10000,
+but `weights.completed` and `efficiency.completed` 1024.
+To cover the whole run, set `weight_diagnostics_shots` to the number of shots.
+With 0, both counts are zero, the measurements are `null` and `efficiency.status` is `"disabled"`.
+
 | Field | Meaning |
 |---|---|
 | `weights.mean` | Mean importance weight (1 under physical sampling with integrated histories) |
 | `weights.ess` | Effective sample size `(sum w)^2 / sum(w^2)` of the weights alone |
-| `efficiency.kappa` | Estimated variance of the conditional error under `affine_support` relative to `exact_marginal` with the same noise proposal; `null` when not estimable |
+| `efficiency.zero_weights` | Number of covered draws with zero weight. A draw rejected by postselection can still have positive weight. |
+| `efficiency.kappa` | For a run with `affine_support`, the estimated variance of the conditional error relative to `exact_marginal` with the same noise proposal; 1 for a run with `exact_marginal`; `null` when it cannot be computed, with the [reason](sampling.md#kappa-and-progress) in `efficiency.status` |
 | `history_sampler` | The configured history sampler, `affine_support` (default) or `exact_marginal`. It is reported for every run, but it draws bits only when `resources.compilation.sampled_history` is true |
 
-A weight ESS close to the shot count means the proposal did not distort the sample much;
-it is not by itself a precision guarantee for the error estimate.
-Use the standard error of the quantity you care about.
+The expected mean weight is one. A `weights.ess` far below `weights.completed` means a few draws carry most of the weight.
+Neither value measures the precision of the error estimate: a useful proposal for rare errors can have a low ESS,
+and a run with a high ESS can miss rare errors altogether.
+Judge precision by the standard error of the quantity you care about.
 [Sampling methods](sampling.md) explains kappa and the choice of history sampler.
 
 ## Provenance and cost
@@ -103,6 +112,6 @@ magna run physical.magna --task task.json --shots 10000 --progress-every 1000
 ```
 
 Progress lines go to standard error, so standard output keeps only the summary, or the JSON with `--json`.
-Each line shows the completed count and the running kappa estimate, followed by a reminder that
-high kappa favours `--history-sampler exact_marginal`.
-In Python pass `progress_every=1000` to `run`.
+Here the first line, at draw 1,000, includes kappa and is followed by a reminder of what a high kappa means.
+The weight diagnostics summary appears at draw 1,024. Later lines show only the draw count and the history sampler.
+In Python pass `progress_every=1000` to `run`. It prints the progress lines but not the summary.

@@ -35,7 +35,7 @@ struct HistoryResult {
     size_t decoder_calls = 0, recovery_decoder_calls = 0, sampled_parities = 0;
     // The contribution, already made from equal masses, of a draw with unit weight.
     std::shared_ptr<const HistoryContribution> unit_contribution;
-    HistoryContribution contribution() const {
+    HistoryContribution contribution(bool diagnostics = true) const {
         if(unit_contribution) return *unit_contribution;
         const auto& m = masses;
         // Multiplying by an exact one changes no value; the ratios below depend only on the values.
@@ -50,7 +50,9 @@ struct HistoryResult {
                 if(value) *value = *value * inverse;
         auto result = history_contribution(scale(proposal_denominator ? Scalar(1) : m.history), numerators,
                 noise.weight, noise.scientific_weight);
-        if(proposal_denominator)
+        // The estimator uses the joint masses above. Only diagnostics need
+        // the likelihood of the unselected history under an affine proposal.
+        if(diagnostics && proposal_denominator)
             result.weight = scaled_real_ratio(
                     m.history * inverse * file_integer_scalar(noise.weight.n), file_integer_scalar(noise.weight.d));
         return result;
@@ -570,9 +572,9 @@ public:
         }
         limits = std::move(updated);
     }
-    ActualNoise draw(const ExecutionHooks& hooks) const {
+    ActualNoise draw(const ExecutionHooks& hooks, NoiseCounts* pending = nullptr) const {
         if(noise.categories.empty()) return {};
-        auto selected = draw_noise(noise, hooks.seed(), true, true);
+        auto selected = draw_noise(noise, hooks.seed(), true, true, pending);
         ActualNoise out;
         out.drawn = std::move(selected.selected);
         out.weight = std::move(selected.weight);
@@ -614,7 +616,7 @@ public:
             const Bits& sector = {}, SamplingNetworkSession* session = nullptr,
             const std::vector<Bits>* numerical = nullptr, const ReferenceRows* sampling_rows = nullptr,
             const Frame* supplied_frame = nullptr, std::optional<Frame>* cached_target = nullptr,
-            const Scalar* sampled_mass = nullptr) {
+            const Scalar* sampled_mass = nullptr, bool need_history = true) {
         auto engine = plans.get(source.stage("recovery"));
         Frame local;
         if(!supplied_frame) {
@@ -630,6 +632,7 @@ public:
             sampling_rows = &converted;
         }
         if(sampled_mass) result.history = *sampled_mass;
+        else if(!need_history) result.history = {};
         else if(session || proposal) {
             std::optional<SamplingNetworkSession> local;
             if(!session) {
@@ -694,7 +697,7 @@ public:
     // and shares the contribution of a draw with unit weight. A rejected draw never derives its target frame,
     // as in evaluate().
     void evaluate_frames(HistoryResult& result, const DecisionValues& values, const DecisionValues& recovery_values,
-            const Frame& frame, const Scalar& sampled_mass) {
+            const Frame& frame, const Scalar& sampled_mass, bool pending_weight) {
         const auto& noise = result.noise;
         auto* entry = frames.find(frame);
         std::optional<Frame> target;
@@ -719,6 +722,8 @@ public:
             value = frames.add(entry, frame, target, result.masses);
             if(value) value->queries = context.queries - before;
         }
+        // A deferred likelihood is still unknown, even on a frame hit.
+        if(pending_weight) return;
         const auto& weight = noise.weight;
         // Invalid fractions must reach the ordinary contribution validation even on a cache hit.
         bool unit = !result.proposal_denominator && !weight.d.neg && !weight.d.zero() && weight.n == weight.d &&
@@ -930,7 +935,7 @@ private:
                 }
             }
         }
-        HistoryResult finish() {
+        HistoryResult finish(bool diagnostics, bool pending_weight) {
             const auto& schedule = run.observation;
             controllers(run.source.controls, schedule.protocol, values, "protocol");
             if(schedule.samples)
@@ -940,8 +945,9 @@ private:
             if(run.history)
                 result.masses = run.evaluate(result.noise, values, recovery_values, {}, observed, sector,
                         session ? &*session : nullptr, &schedule.rows, &schedule.coordinates,
-                        &protocol_assignment.frame, nullptr, run.proposal ? nullptr : &sampled_mass);
-            else run.evaluate_frames(result, values, recovery_values, protocol_assignment.frame, sampled_mass);
+                        &protocol_assignment.frame, nullptr, run.proposal ? nullptr : &sampled_mass,
+                        diagnostics || !run.proposal);
+            else run.evaluate_frames(result, values, recovery_values, protocol_assignment.frame, sampled_mass, pending_weight);
             if(session) {
                 run.context.support_geometry_updates += session->geometry_updates;
                 run.context.support_geometry_reuses += session->geometry_reuses;
@@ -961,7 +967,20 @@ public:
         CausalSample draw_state(*this, hooks, bool(supplied));
         draw_state.result.noise = supplied ? std::move(*supplied) : draw(hooks);
         draw_state.initialize();
-        return draw_state.finish();
+        return draw_state.finish(true, false);
+    }
+    // Aggregate-only draw. The likelihood of a zero row and the unselected
+    // mass under an affine proposal are never exposed to single-draw callers.
+    HistoryResult sample_without_diagnostics(const ExecutionHooks& hooks) {
+        if(!complete) prepare();
+        CausalSample draw_state(*this, hooks, false);
+        NoiseCounts counts;
+        const bool pending = !noise.factor_powers.empty();
+        draw_state.result.noise = draw(hooks, pending ? &counts : nullptr);
+        draw_state.initialize();
+        auto result = draw_state.finish(false, pending);
+        if(pending && !result.masses.acceptance.zero()) counts.complete(noise, result.noise);
+        return result;
     }
 };
 } // namespace magic_native
