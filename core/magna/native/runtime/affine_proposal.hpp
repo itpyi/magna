@@ -58,8 +58,8 @@ struct AffineProposalEnvelope {
         for(const auto& column : affine.columns) add(column);
     }
 };
-// Transport for a probability parent. An open acceptance parent also
-// retains the selection labels, so that tracing them gives the unselected law.
+// Private sampling-parent transport shared by exact and proposal queries.
+// The parent is unselected; acceptance and fidelity retain separate owners.
 struct SamplingNetworkPlan {
     std::shared_ptr<const ReferenceNetwork> parent;
     const ResourceCertificate* certificate = nullptr;
@@ -106,7 +106,6 @@ struct SamplingNetworkSession {
     const CliffordContraction* elimination = nullptr;
     std::optional<CliffordContraction> changed_elimination;
     std::optional<StabilizerTerms> transported_terms;
-    std::unique_ptr<SamplingNetworkSession> terminal;
     size_t geometry_updates = 0, geometry_reuses = 0, term_visits = 0, tensor_expansions = 0;
     size_t resource_constructions = 0, coordinate_constructions = 0;
     bool zero = false;
@@ -188,19 +187,12 @@ struct SamplingNetworkSession {
                             4 * f.z.bit(bit));
                 };
                 int delta = common.exponents[j] - exponent(previous);
-                if(elimination && delta) transported_terms.reset();
                 phase_update(j, -delta * (bra_after.bit(j) ? -1 : 1), delta * (ket_after.bit(j) ? -1 : 1));
                 constant = mod8(constant + delta * (int(ket_after.bit(j)) - int(bra_after.bit(j))));
             }
         auto flip = frame.x ^ previous.x;
         for(size_t j = 0; j < n.boundary.keep.size(); j++)
-            if(n.boundary.keep[j].parity_and(flip)) {
-                base.flip(j);
-                // Output-only feedback translates the labels of a computed
-                // Clifford term. A rotation change invalidated it above.
-                if(elimination && transported_terms && !transported_terms->empty())
-                    transported_terms->front().second.base.flip(j);
-            }
+            if(n.boundary.keep[j].parity_and(flip)) base.flip(j);
         previous = frame;
         if(!elimination) return;
         if(!elimination->matches(quadratic)) {
@@ -212,19 +204,6 @@ struct SamplingNetworkSession {
     const Bits& actual_closed(const Frame& frame) {
         committed.synchronize(frame);
         return committed.actual_closed;
-    }
-    // Earlier causal rounds may have needed a separate sampling parent.
-    // Keep the terminal joint distribution until scoring, replacing only
-    // the committed prefix in the shared history coordinates.
-    SamplingNetworkSession& selection_view(const SamplingNetworkPlan& acceptance, const Frame& frame) {
-        if(&prepared == &acceptance) return *this;
-        if(!terminal) {
-            auto sector = actual_closed(frame) ^ parities(acceptance.parent->closed, frame.x);
-            terminal = std::make_unique<SamplingNetworkSession>(acceptance, plan, sector);
-        }
-        terminal->committed.synchronize(frame);
-        terminal->committed.boundary = committed.boundary;
-        return *terminal;
     }
     const StabilizerTerms& expanded(const Frame& frame) {
         update_common(frame);
@@ -271,15 +250,9 @@ struct SamplingNetworkSession {
         return support_projected(frame, keep.labels.size(), boundary.keep, boundary.events, boundary.outcomes,
                 boundary.offset, boundary.zero);
     }
-    Ket clifford_support(const Frame& frame) {
-        update(frame);
-        if(!zero) return elimination->support(prepared.parent->reference->boundary.keep.size(), base, quadratic.linear);
-        Ket empty;
-        empty.zero = true;
-        return empty;
-    }
     Ket support_projected(const Frame& frame, size_t width, const std::vector<Bits>& keep,
             const std::vector<Bits>& events, const std::vector<int>& values, const Bits& offset, bool empty) {
+        const auto& parent = *prepared.parent;
         if(empty) {
             Ket support;
             support.width = width;
@@ -287,7 +260,11 @@ struct SamplingNetworkSession {
             return support;
         }
         if(prepared.contraction) {
-            auto result = project_support(clifford_support(frame), keep, events, values);
+            update(frame);
+            Ket support;
+            if(zero) support.zero = true;
+            else support = elimination->support(parent.reference->boundary.keep.size(), base, quadratic.linear);
+            auto result = project_support(support, keep, events, values);
             result.base ^= offset;
             return result;
         }
@@ -321,22 +298,13 @@ struct SamplingNetworkSession {
         const auto& b = committed.boundary;
         return support_projected(frame, keep.labels.size(), query.keep, b.events, b.outcomes, query.offset, b.zero);
     }
-    // Sampling and scoring impose different classical constraints on the
-    // same distribution. Keep its exact point masses with the support.
-    const StabilizerTerms& weighted(const Frame& frame) {
-        if(!prepared.contraction) return expanded(frame);
-        if(transported_terms && frame.x == previous.x && frame.z == previous.z) {
-            geometry_reuses++;
-            return *transported_terms;
-        }
+    StabilizerTerms weighted(const Frame& frame) {
         update(frame);
-        if(transported_terms) return *transported_terms;
-        auto& terms = transported_terms.emplace();
-        if(!zero) {
-            auto k = elimination->evaluate(prepared.parent->reference->boundary.keep.size(), base, quadratic.linear,
-                    prepared.parent->reference->restricted.clifford.power, constant);
-            if(!k.zero) terms.emplace_back(resource_entries(prepared.certificate->reference)[0].coefficient, std::move(k));
-        }
+        if(zero) return {};
+        auto k = elimination->evaluate(prepared.parent->reference->boundary.keep.size(), base, quadratic.linear,
+                prepared.parent->reference->restricted.clifford.power, constant);
+        StabilizerTerms terms;
+        if(!k.zero) terms.emplace_back(resource_entries(prepared.certificate->reference)[0].coefficient, std::move(k));
         return terms;
     }
     BoundaryResult query_committed(const Frame& frame, const ReferenceRows& keep) {
@@ -346,7 +314,10 @@ struct SamplingNetworkSession {
         result.tensor.output_count = keep.labels.size();
         if(!b.zero) {
             Workspace ws;
-            result.terms = contract_probability_terms(weighted(frame), query.keep, b.events, b.outcomes, ws);
+            if(prepared.contraction) {
+                auto terms = weighted(frame);
+                result.terms = contract_probability_terms(terms, query.keep, b.events, b.outcomes, ws);
+            } else result.terms = contract_probability_terms(expanded(frame), query.keep, b.events, b.outcomes, ws);
             for(auto& [coefficient, k] : result.terms) k.base ^= query.offset;
         }
         result.tensor.zero = result.terms.empty();
@@ -357,14 +328,20 @@ struct SamplingNetworkSession {
         const auto& b = committed.boundary;
         if(b.zero) return {};
         Workspace ws;
-        return boundary_sum(weighted(frame), b.events, b.outcomes, ws);
+        if(prepared.contraction) {
+            auto terms = weighted(frame);
+            return boundary_sum(terms, b.events, b.outcomes, ws);
+        }
+        return boundary_sum(expanded(frame), b.events, b.outcomes, ws);
     }
     Scalar mass_coordinates(const Frame& frame, const ReferenceRows& events, const std::vector<int>& values) {
         const auto& parent = *prepared.parent;
+        StabilizerTerms terms;
         auto boundary = parent.project_coordinates({}, events, values, actual_closed(frame));
         if(boundary.zero) return {};
+        if(prepared.contraction) terms = weighted(frame);
         Workspace ws;
-        return boundary_sum(weighted(frame), boundary.events, boundary.outcomes, ws);
+        return boundary_sum(prepared.contraction ? terms : expanded(frame), boundary.events, boundary.outcomes, ws);
     }
 };
 } // namespace magic_native

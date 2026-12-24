@@ -24,11 +24,10 @@ the [operation-level API](operations.md) and the [exact value types](values.md) 
    into a stabilizer decomposition. One *reference network* is prepared for each query the task
    needs: acceptance (output traced), fidelity (target attached), and, for tasks with external
    decoders, guarded error channels or requested records, a sampling network with selection and output traced.
-   For some postselected tasks the acceptance network [takes the place of the sampling network](compiler.md#what-preparation-builds).
    The resource report in `inspect` describes these networks. They are prepared once.
 4. **Sample.** For each draw, the native sampler draws faults from the declared error model
    (or the importance proposal) and walks the circuit in causal order. Before each decoder call
-   the history sampler draws the reported bits that decoder needs from the prepared networks:
+   the history sampler draws the reported bits that decoder needs from the sampling network:
    `affine_support` (the default) proposes them from a linear family that contains every possible
    history and reweights the draw exactly, and `exact_marginal` draws each bit from its exact
    conditional probability. The sampler then calls the decoder and transports

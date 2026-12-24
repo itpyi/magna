@@ -94,7 +94,7 @@ must be sampled. Two methods are available; both are unbiased and both use the s
 
 | Method | How it draws | Weight |
 |---|---|---|
-| `affine_support` (default) | Proposes a history from a linear family known to contain every possible history, then evaluates that history exactly | Physical history probability divided by proposal probability |
+| `affine_support` (default) | Proposes a history uniformly from a linear family known to contain every possible history, then evaluates that history exactly | Physical history probability divided by proposal probability |
 | `exact_marginal` | Draws each needed bit from its exact conditional probability | None |
 
 The affine-support method avoids a conditional marginal query for every sampled bit, at the price
@@ -112,9 +112,10 @@ contributes zero weight and stays in the averages.
 
 A draw can become certain to fail postselection before all decoders have run.
 With `affine_support`, `run` on the CPU can notice this, skip the remaining decoder calls
-and count the draw as rejected. It can also favour decoder inputs that postselection can accept
-when it proposes a history; the weight corrects for this.
+and count the draw as rejected. The proposal distribution at each call stays the same.
 The estimates stay unbiased, and rejected draws stay in the averages.
+For a stopped draw, weight diagnostics cover the faults and the part of the history already sampled.
+This can change the reported mean weight and effective sample size.
 
 This can happen in tasks that meet all of these conditions:
 

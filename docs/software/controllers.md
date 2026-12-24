@@ -149,7 +149,6 @@ A decision only switches the gates it controls; the prepared task is reused for 
 A decoder that fails to restore the ideal state does not abort the draw; the error metric records the outcome.
 A decoder sees only its declared inputs. It is never told whether the draw will be accepted
 or how the output compares with the ideal state.
-With `affine_support`, inputs that postselection can accept may be proposed more often; the weight corrects for this.
 
 `magna inspect` lists every binding with the records it depends on, and reports the
 route as `linear` or `nonlinear`.

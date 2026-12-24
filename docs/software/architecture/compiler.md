@@ -28,18 +28,7 @@ It does this once for each *reference network* the task needs:
 |---|---|---|
 | Acceptance | always | The mass of the acceptance event, with the output traced out |
 | Fidelity | with an ideal target | The overlap of the accepted output with the target, after recovery |
-| Sampling | with external decoders, guarded error channels or `sample_records`, unless the acceptance network can take its place | The distribution of the measurement bits that must be sampled, with selection and output traced |
-
-For some postselected tasks, the acceptance network is prepared with the postselection bits and
-the sampled measurement bits left open. Fixing the postselection bits gives the accepted mass.
-Summing over them gives the probability of the sampled bits, which is what the sampling network computes.
-If no decision can affect the bits sampled after it, the acceptance network does both jobs and no sampling network is prepared.
-Otherwise `run` uses the sampling network until the last decision that can affect later bits or postselection,
-and the acceptance network for the decoder calls after it.
-
-Open bits can make the decomposition larger. Preparation keeps the postselection bits fixed
-when the open network would exceed a resource limit, or when a decision changes a later measurement
-and the fixed network already needs more than one stabilizer term.
+| Sampling | with external decoders, guarded error channels or `sample_records` | The distribution of the measurement bits that must be sampled, with selection and output traced |
 
 The physical circuit and the terminal recovery are compiled together as one network.
 Preparation draws no randomness and calls no decoder.
@@ -50,8 +39,7 @@ Each `sample(rng)` call:
 
 1. draws faults and report flips from the declared error model, or from the importance proposal;
 2. walks the circuit in causal order and, at each external decoder call, samples the reported
-   bits that decoder reads from the sampling network, or from the acceptance network in its place,
-   given the faults and the decisions so far;
+   bits that decoder reads from the sampling network, given the faults and the decisions so far;
 3. calls the decoder and records its decision;
 4. applies all faults and decisions to the acceptance and fidelity networks as Pauli updates;
 5. contracts those networks to the draw's exact acceptance and error masses.
@@ -72,29 +60,26 @@ Both keep draws with zero acceptance, and both use the same target overlap.
 `run` follows the same steps, but on the CPU it can end a draw before every decoder has run.
 [Skipped decoder calls](../sampling.md#skipped-decoder-calls) lists the tasks this applies to.
 
-Before the first decoder call and between calls, the sampler tests linear conditions that
-every accepted completion of the draw must satisfy. Decisions still to come may take either value.
-If a condition fails, the draw ends with zero accepted mass.
-Its history weight is the probability of the bits sampled so far divided by the probability of proposing them.
+Preparation reads the linear equations for the postselection bits from the existing acceptance network.
+It leaves every path variable and every unresolved decoder output free.
+Eliminating those variables gives necessary parity checks on the faults and reported flips.
+When a decoder returns, its decision becomes part of the Pauli frame.
+Preparation has already found the additional checks that this decision makes possible.
 
-Once the remaining decisions can no longer affect postselection or later measurements,
-an open acceptance network also shows which decoder inputs postselection allows.
-If it allows none, the draw ends. If it allows only some of the possible inputs, the sampler chooses
-between the allowed inputs and the rest with probability one half each, then draws uniformly from the chosen set.
-Every possible history can still be proposed, so the expected weight stays one.
-The proposal accounts for cancellation within each stabilizer term.
-Cancellation between terms can still leave a proposed history with zero mass, which stays in the averages.
+The sampler tests each check once, as soon as it is available.
+A failed check rules out every completion, so the draw ends with zero accepted mass.
+Passing the checks does not guarantee acceptance. For example, interference can still give a history zero mass.
+The sampling network, the history proposal and the boundary conditions of all three networks stay the same.
 
-For a task with one decoder call and a single stabilizer term, preparation solves the postselection
-conditions once if the decision affects neither the measurements nor postselection.
-One evaluation then supplies the proposal and, when the term has constant phase, the history and accepted masses too.
-It counts as one query, and its time is part of `support_seconds`.
+For weight diagnostics the history factor is the unselected probability of the sampled prefix
+divided by its proposal probability. Before any history is sampled this factor is one.
+The noise weight still applies in full.
 
 ## Reading the inspect report
 
 | Field | Meaning |
 |---|---|
-| `query_families` | The prepared reference networks, grouped by stage: `protocol` for the physical circuit (named `recovery` when the task has a terminal recovery, which is compiled together with it) and `target` for the fidelity network. Each entry names its `purpose` (`acceptance`, `fidelity`, `sampling`, or `sampling_capped` for the `affine_support` view of the sampling network; neither sampling entry appears when the acceptance network takes its place), the number of phase coordinates left after elimination, its nonzero term count, the bound on its decomposition size, its preparation time, its `reference_outcomes` and which resource guarantees were established within the configured limits |
+| `query_families` | The prepared reference networks, grouped by stage: `protocol` for the physical circuit (named `recovery` when the task has a terminal recovery, which is compiled together with it) and `target` for the fidelity network. Each entry names its `purpose` (`acceptance`, `fidelity`, `sampling`, or `sampling_capped` for the `affine_support` view of the sampling network), the number of phase coordinates left after elimination, its nonzero term count, the bound on its decomposition size, its preparation time, its `reference_outcomes` and which resource guarantees were established within the configured limits |
 | `resource_summary` | The largest and the summed decomposition bounds over all prepared networks |
 | `compiler_diagnostics` | Per stage: rotation layer sizes, which layer was kept on shared coordinates, phase-copy ancillas, Clifford gate count and path variables (see below) |
 | `sampled_history`, `conditional_noise` | Whether measurement bits are sampled, and whether guarded channels are present |

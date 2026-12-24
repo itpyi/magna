@@ -1,10 +1,10 @@
-"""Conditional terminal proposals and the unselected history diagnostics."""
+"""Early rejection without changing the compiled networks or history proposal."""
 from itertools import product
 from math import sqrt
 from random import Random
 import unittest
 
-from magna import ControllerRegistry, compile_circuit, enumerate_errors, parse_circuit, run
+from magna import ControllerRegistry, compile_circuit, parse_circuit, run
 
 
 class SelectionSupportTests(unittest.TestCase):
@@ -25,142 +25,81 @@ class SelectionSupportTests(unittest.TestCase):
         return {row['purpose'] for group in plan.inspect()['compilation']['query_families'].values()
                 for row in group}
 
-    def test_phase_zero_and_readout_flip(self):
-        # T followed by its inverse leaves the X eigenstate unchanged.
-        # The event equations alone allow either sign.
-        for flip, required in product(range(2), repeat=2):
-            text = (f'H 0\nT 0\nT_DAG 0\nMX({flip}) 0\nDETECTOR rec[-1]\n'
-                    f'POSTSELECT {"!" if required else ""}det[0]\n'
-                    'CONTROL[parity] det[0] -> ctrl[0]\nCX ctrl[0] 3')
-            plan = self.compile(text)
-            self.assertEqual(self.purposes(plan), {'acceptance', 'fidelity'})
+    def test_postselection_keeps_sampling_network_and_capped_acceptance(self):
+        # Opening even the history label here can increase the term count.
+        text = ('H 0 1\nT 0\nH 0\nT 0 1\nCX 0 1\nT_DAG 1\nCX 0 1\nM 0\nMX 1\n'
+                'DETECTOR rec[-2]\nDETECTOR rec[-1]\nPOSTSELECT det[1]\n'
+                'CONTROL[parity] det[0] -> ctrl[0]\nCX ctrl[0] 3')
+        plan = self.compile(text)
+        resources = {row['purpose']: (row['retained_labels'], row['reference_outcomes'],
+                                      row['reference_phase_coordinates'], row['reference_terms'])
+                     for group in plan.inspect()['compilation']['query_families'].values() for row in group}
+        self.assertEqual(resources, {'acceptance': (0, (0, 0), 2, 2),
+                                     'sampling_capped': (0, (), 2, 2),
+                                     'fidelity': (0, (0, 0, 0), 2, 2)})
+
+    def test_selection_flags_stay_fixed_during_elimination(self):
+        # With open flags the acceptance network would have 16 terms,
+        # hidden by the same maximum over all networks.
+        gates = ''.join(f'T {j} {j+4}\nCX {j} {j+4}\nT_DAG {j+4}\nCX {j} {j+4}\n' for j in range(4))
+        flags = ''.join(f'DETECTOR rec[-{j}]\n' for j in range(8, 0, -1))
+        circuit = parse_circuit('H 0 1 2 3 4 5 6 7\n'+gates+'M 0 1 2 3\nMX 4 5 6 7\n'+flags+
+                                'POSTSELECT det[0] det[1] det[2] det[3]\n'
+                                'CONTROL[parity] det[4] det[5] det[6] det[7] -> ctrl[0]\nCX ctrl[0] 8',
+                                controllers=self.registry)
+        plan = compile_circuit(circuit, task={'outputs': [8]}, ideal_state=parse_circuit('I 0'),
+                               options={'max_quotient_rank': 12, 'max_terms': 4096})
+        sizes = {row['purpose']: (row['reference_phase_coordinates'], row['reference_terms'])
+                 for group in plan.inspect()['compilation']['query_families'].values() for row in group}
+        self.assertEqual(sizes, {'acceptance': (0, 1), 'sampling_capped': (12, 16), 'fidelity': (0, 1)})
+
+    def test_phase_zero_needs_scoring_and_individual_draws_keep_calls(self):
+        # The event equations alone cannot see the cancellation on qubit 0.
+        for measurement, calls in [('H 0\nT 0\nT_DAG 0\nMX 0', 8), ('M 0', 0)]:
+            plan = self.compile(measurement+'\nDETECTOR rec[-1]\nPOSTSELECT !det[0]\n'
+                                'CONTROL[parity] det[0] -> ctrl[0]\nCX ctrl[0] 3')
             self.seen.clear()
             result = run(plan, shots=8, seed=4)
-            accepted = int(flip == required)
             self.assertEqual(result['completed'], 8)
-            self.assertEqual(result['estimates']['acceptance'], accepted)
-            self.assertEqual(result['estimates']['error'], flip*accepted)
-            self.assertEqual(self.seen, [(flip,)]*(8*accepted))
+            self.assertEqual(result['estimates']['acceptance'], 0)
+            self.assertEqual(result['estimates']['error'], 0)
+            self.assertEqual(self.seen, [(0,)]*calls)
             self.assertEqual(result['weights']['mean'], 1)
-            self.assertEqual(plan._execution.state()['support_updates'], 8)
-            # Explicit draws still return a full history and call the decoder.
             draw = plan.sample(Random(0))
             self.assertEqual(draw['decoder_calls'], 1)
-            self.assertEqual(self.seen[-1], (flip,))
+            self.assertEqual(len(self.seen), calls+1)
             self.assertEqual(draw['weight_scientific'], (.5, 1))
 
-    def test_conditional_proposal_and_complement_weights(self):
-        # Two open history bits. Selection keeps 11. The proposal has
-        # probabilities 1/2, 1/6, 1/6, 1/6, including for a multi-term parent.
-        for second, p in [('T 0 1\n', .5), ('', (2-sqrt(2))/4)]:
-            plan = self.compile('H 0 1\nT 0 1\n'+second+'MX 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n'
-                                'POSTSELECT !det[0] !det[1]\nCONTROL[parity] det[0] det[1] -> ctrl[0]\nCX ctrl[0] 3')
-            found = {}
-            for seed in range(64):
-                self.seen.clear()
-                result = run(plan, seed=seed, shots=1)
-                word, = self.seen
-                selected = word == (1, 1)
-                mass = p**sum(word) * (1-p)**(2-sum(word))
-                inverse = 2 if selected else 6
-                self.assertAlmostEqual(result['weights']['mean'], inverse*mass)
-                value = result['estimates']['acceptance']
-                self.assertAlmostEqual(value, inverse*mass if selected else 0)
-                found[word] = value/inverse
-            self.assertEqual(set(found), set(product(range(2), repeat=2)))
-            self.assertAlmostEqual(sum(found.values()), p*p)
+    def test_rejected_prefix_uses_its_unselected_mass(self):
+        # The first MX has probabilities (2 +/- sqrt(2))/4 and proposal 1/2.
+        # A second independent MX must contribute no factor on a stopped draw.
+        plan = self.compile('H 0 1\nT 0 1\nMX 0\nDETECTOR rec[-1]\nCONTROL[parity] det[0] -> ctrl[0]\n'
+                            'POSTSELECT !ctrl[0]\nMX 1\nDETECTOR rec[-1]\n'
+                            'CONTROL[parity] det[1] -> ctrl[1]\nCX ctrl[1] 3')
+        lengths = set()
+        for seed in range(32):
+            self.seen.clear()
+            result = run(plan, shots=1, seed=seed)
+            first = self.seen[0][0]
+            self.assertEqual(len(self.seen), 1+first)
+            lengths.add(len(self.seen))
+            weight = 1
+            for bit, in self.seen:
+                weight *= 1+(1-2*bit)/sqrt(2)
+            self.assertAlmostEqual(result['weights']['mean'], weight)
+            self.assertAlmostEqual(result['estimates']['acceptance'], first*weight)
+        self.assertEqual(lengths, {1, 2})
 
     def test_fractional_acceptance_and_independent_decoders(self):
         plan = self.compile('H 0 1 2\nT 0 1\nT_DAG 0 1\nMX 0 1\nM 2\n'
                             'DETECTOR rec[-3]\nDETECTOR rec[-2]\nDETECTOR rec[-1]\nPOSTSELECT det[2]\n'
                             'CONTROL[parity] det[0] -> ctrl[0]\nCX ctrl[0] 3\n'
                             'CONTROL[parity] det[1] -> ctrl[1]\nCX ctrl[1] 3')
-        self.assertEqual(self.purposes(plan), {'acceptance', 'fidelity'})
+        self.assertEqual(self.purposes(plan), {'acceptance', 'sampling_capped', 'fidelity'})
         result = run(plan, shots=8)
         self.assertEqual(result['estimates']['acceptance'], .5)
         self.assertEqual(result['weights']['mean'], 1)
         self.assertEqual(self.seen, [(0,)]*16)
-
-    def test_single_projection_counts_once_and_keeps_fidelity_separate(self):
-        # An independent flag halves the mass of either report. The decoder
-        # can change fidelity, but neither the report nor the flag.
-        circuit = parse_circuit('H 0 1\nT 0\nT 0\nMX 0\nM 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n'
-                                'POSTSELECT det[1]\nCONTROL[parity] det[0] -> ctrl[0]\nCX ctrl[0] 3',
-                                controllers=self.registry)
-        plan = compile_circuit(circuit, task={'outputs': [3]}, ideal_state=parse_circuit('I 0'),
-                               options={'max_queries': 2})
-        for seed in range(8):
-            self.seen.clear()
-            result = run(plan, shots=2, seed=seed)
-            self.assertEqual(result['completed'], 1)
-            self.assertEqual(result['resources']['queries'], 2)
-            self.assertEqual(len(self.seen), 1)
-            self.assertIn('max_queries', result['failures'][0]['message'])
-        self.assertEqual(plan._execution.state()['reference_network_evaluations'],
-                         {'acceptance': 8, 'fidelity': 8})
-
-    def test_projection_tracks_changed_phase_geometry_and_sector(self):
-        # An X between the two T gates changes a fair X measurement to
-        # deterministic zero. A separate reported bit is a random sector.
-        for fault, flip in product(range(2), repeat=2):
-            plan = self.compile(f'H 0 1 2\nT 0\nX_ERROR({fault}) 0\nT 0\nMX({flip}) 0\nM 1 2\n'
-                                'DETECTOR rec[-3]\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n'
-                                'POSTSELECT det[2]\nCONTROL[parity] det[0] det[1] -> ctrl[0]\nCX ctrl[0] 3')
-            self.seen.clear()
-            result = run(plan, shots=64, seed=43)
-            state = plan._execution.state()
-            self.assertEqual(state['affine_control_dimension'], 1)
-            self.assertEqual(state['support_geometry_updates'], 64*fault)
-            self.assertEqual(state['reference_network_evaluations'], {'acceptance': 64, 'fidelity': 64})
-            self.assertEqual(set(self.seen), set(product([flip] if fault else range(2), range(2))))
-            self.assertEqual(result['weights']['mean'], 1)
-            self.assertEqual(result['estimates']['acceptance'], .5)
-            self.assertAlmostEqual(result['estimates']['error'], sum(x ^ y for x, y in self.seen)/128)
-
-    def test_earlier_feedback_changes_next_support(self):
-        for gate, probability in [('CX', .5), ('CH', .25)]:
-            text = ('H 0\nM 0\nDETECTOR rec[-1]\nCONTROL[parity] det[0] -> ctrl[0]\n'
-                    f'{gate} ctrl[0] 1\nH 1\nT 1\nT_DAG 1\nMX 1\nDETECTOR rec[-1]\nPOSTSELECT !det[1]\n'
-                    'CONTROL[parity] det[1] -> ctrl[1]\nCX ctrl[1] 3')
-            plan = self.compile(text)
-            self.assertIn('sampling_capped', self.purposes(plan))
-            exact = enumerate_errors(parse_circuit(text, controllers=self.registry), max_weight=0,
-                                     task={'outputs': [3]}, ideal_state=parse_circuit('I 0'))
-            self.assertEqual(exact['totals']['acceptance'], probability)
-            results = set()
-            for seed in range(64):
-                self.seen.clear()
-                result = run(plan, shots=1, seed=seed)
-                first = self.seen[0][0]
-                self.assertEqual(len(self.seen), 1+first)
-                self.assertEqual(result['weights']['mean'], 1)
-                value = result['estimates']['acceptance']
-                self.assertEqual(value, result['estimates']['error'])
-                results.add((first, value))
-            expected = {(0, 0), (1, 1)}
-            if gate == 'CH':
-                expected.add((1, 0))
-            self.assertEqual(results, expected)
-
-    def test_terminal_feedback_reuses_the_proposed_joint_support(self):
-        # The first decision changes the second measurement. The last
-        # decision only acts on the output and cannot change the proposal.
-        plan = self.compile('H 0\nM 0\nDETECTOR rec[-1]\nCONTROL[parity] det[0] -> ctrl[0]\n'
-                            'CH ctrl[0] 1\nH 1\nT 1\nT_DAG 1\nMX 1\nDETECTOR rec[-1]\nPOSTSELECT !det[1]\n'
-                            'CONTROL[parity] det[1] -> ctrl[1]\nCX ctrl[1] 3')
-        result = run(plan, shots=64, seed=21)
-        self.assertEqual(result['completed'], 64)
-        self.assertEqual(result['estimates']['conditional_error'], 1)
-        state = plan._execution.state()
-        self.assertEqual(state['reference_network_preparations'], 3)
-        counts = state['reference_network_evaluations']
-        self.assertGreater(counts['acceptance'], 0)
-        # Each active CH changes both parents once. Scoring the accepted
-        # draw must not apply the same update a third time.
-        self.assertEqual(state['support_geometry_updates'], 2 * counts['acceptance'])
-        # Count the SN requests, the joint proposal and both mass queries.
-        self.assertEqual(state['support_geometry_updates'] + state['support_geometry_reuses'],
-                         state['support_updates'] + counts['acceptance'] + counts['sampling_capped'])
 
     def test_unresolved_decision_can_make_selection_true(self):
         for action, required in product(range(2), repeat=2):
@@ -182,7 +121,7 @@ class SelectionSupportTests(unittest.TestCase):
             expected = probability*sum(x for x, in self.seen)/64
             self.assertAlmostEqual(result['estimates']['acceptance'], expected)
             self.assertAlmostEqual(result['estimates']['error'], expected)
-            self.assertEqual(plan._execution.state()['reference_network_evaluations']['acceptance'], 128)
+            self.assertEqual(plan._execution.state()['reference_network_evaluations']['acceptance'], 64)
 
     def test_unselected_requests_and_guarded_faults(self):
         text = ('M(1) 0\nDETECTOR rec[-1]\nCONTROL[parity] det[0] -> ctrl[0]\n'
@@ -216,6 +155,19 @@ class SelectionSupportTests(unittest.TestCase):
             else:
                 self.assertGreater(result['estimates']['acceptance'], 0)
 
+    def test_two_unknown_decisions_and_a_readout_flip(self):
+        # Neither of the first two decoders alone fixes the last flag.
+        for a, b, flip in product(range(2), repeat=3):
+            plan = self.compile(f'M({a}) 0\nDETECTOR rec[-1]\nCONTROL[parity] det[0] -> ctrl[0]\n'
+                                f'M({b}) 1\nDETECTOR rec[-1]\nCONTROL[parity] det[1] -> ctrl[1]\n'
+                                f'CX ctrl[0] 2\nCX ctrl[1] 2\nM({flip}) 2\nDETECTOR rec[-1]\n'
+                                'POSTSELECT !det[2]\nCONTROL[parity] det[2] -> ctrl[2]\nCX ctrl[2] 3')
+            self.seen.clear()
+            result = run(plan, shots=1)
+            accepted = a ^ b ^ flip
+            self.assertEqual(result['estimates']['acceptance'], accepted)
+            self.assertEqual(self.seen, [(a,), (b,)]+[(1,)]*accepted)
+
     def test_dependent_flags_static_rejection_and_importance_likelihood(self):
         # Opposite requirements on two copies of a random bit. Eliminating
         # the unknown report proves a contradiction for every fault pattern.
@@ -235,7 +187,7 @@ class SelectionSupportTests(unittest.TestCase):
 
     def test_diagnostic_cutoff_never_changes_proposals_or_callbacks(self):
         for flags in ('det[0] det[1]', 'det[0] !det[1]'):
-            text = ('H 0 1\nT 0 1\nX_ERROR(1/5) 0\nT 0 1\nMX(1/9) 0 1\n'
+            text = ('H 0\nT 0\nX_ERROR(1/5) 0\nT 0\nMX(1/9) 0\nM(1/9) 1\n'
                     'DETECTOR rec[-2]\nDETECTOR rec[-1]\nPOSTSELECT '+flags+'\n'
                     'CONTROL[parity] det[0] det[1] -> ctrl[0]\nCX ctrl[0] 3')
             plan = compile_circuit(parse_circuit(text, controllers=self.registry), task={'outputs': [3]},
@@ -247,6 +199,7 @@ class SelectionSupportTests(unittest.TestCase):
                 self.assertEqual(r['completed'], n)
                 return r, self.seen.copy()
             full, trace = draw(257, 257)
+            self.assertTrue(0 < len(trace) < 257)
             for cutoff in (0, 17, 194):
                 result, actual = draw(257, cutoff)
                 self.assertEqual(actual, trace)
