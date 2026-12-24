@@ -17,6 +17,7 @@ Notable changes to magna, newest first.
 
 ### Changed
 
+- CPU runs can skip decoder calls when the known faults and reports rule out postselection.
 - `run` and `magna run` now compute weight diagnostics for only the first 1,024 draws by default.
   `weight_diagnostics_shots` (Python) and `--weight-diagnostics-shots` (CLI) set this limit.
   Importance sampling can be faster when many draws are rejected.

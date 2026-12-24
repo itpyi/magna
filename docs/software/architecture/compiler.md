@@ -28,7 +28,25 @@ It does this once for each *reference network* the task needs:
 |---|---|---|
 | Acceptance | always | The mass of the acceptance event, with the output traced out |
 | Fidelity | with an ideal target | The overlap of the accepted output with the target, after recovery |
-| Sampling | with external decoders, guarded error channels or `sample_records` | The distribution of the measurement bits that must be sampled, with selection and output traced |
+| Sampling | when a separate unselected law is needed for earlier feedback, guarded noise, requested records or the history sampler | The distribution of the measurement bits that must be sampled, with selection and output traced |
+
+For eligible postselected CPU tasks the acceptance network keeps selection flags and history labels open.
+Conditioning the flags gives accepted mass. Tracing them gives the unselected history mass.
+A single causal round can therefore use this network alone for both queries.
+When an earlier round needs a separate sampling network, the sampler still keeps the final
+acceptance distribution from the proposal through scoring. Committing more reports changes
+the classical constraints. Feedback that changes the rotation phases updates the distribution.
+For the conditions and the aggregate proposal see [postselection and decoder calls](../sampling.md#postselection-and-decoder-calls).
+
+For a single decoder whose decision leaves the reports and selection unchanged,
+the CPU sampler can prepare a projection of a single Clifford term onto the decoder inputs.
+It stores the flag consistency checks, the shifts of the report origin and the report bases
+with and without selection. A changed elimination geometry requires a new projection for that draw.
+When the term has constant phase, each report has as many preimages as there are points
+in the kernel of its projection. Multiplying that count by the probability of one point
+gives the exact mass, once with the flags fixed and once with them traced out.
+This joint evaluation counts as one query in `run` and its time is included in `support_seconds`.
+Fidelity and output moments still use the actual decoder decision.
 
 The physical circuit and the terminal recovery are compiled together as one network.
 Preparation draws no randomness and calls no decoder.
@@ -39,7 +57,7 @@ Each `sample(rng)` call:
 
 1. draws faults and report flips from the declared error model, or from the importance proposal;
 2. walks the circuit in causal order and, at each external decoder call, samples the reported
-   bits that decoder reads from the sampling network, given the faults and the decisions so far;
+   bits that decoder reads from the sampling or acceptance network, given the faults and the decisions so far;
 3. calls the decoder and records its decision;
 4. applies all faults and decisions to the acceptance and fidelity networks as Pauli updates;
 5. contracts those networks to the draw's exact acceptance and error masses.

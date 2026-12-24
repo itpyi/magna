@@ -13,7 +13,7 @@ struct FileBatch {
     std::vector<std::optional<ScientificValue>> row;
     size_t count() const { return values.count; }
     void sample(CompiledExperiment& run, const ExecutionHooks& hooks, bool diagnostics) {
-        auto result = diagnostics ? run.sample(hooks) : run.sample_without_diagnostics(hooks);
+        auto result = run.sample_batch(hooks, diagnostics);
         HistoryContribution computed;
         const auto* contribution = result.unit_contribution.get();
         row.clear();

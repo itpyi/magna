@@ -30,9 +30,17 @@ PyObject* make_cuda_experiment(PyObject*, PyObject* cap) {
         auto* owner = execution_handle(cap);
         if(!owner) return nullptr;
         auto bridge = std::make_unique<CudaExperimentBinding>();
+        CompiledExperiment::ExclusiveUse use(*owner->run);
         bridge->run = owner->run;
+        // CUDA consumes scalar capped terminals. Keep the CPU joint
+        // probability plan intact when a compiled task is shared.
+        if(owner->run->acceptance) {
+            auto& cpu = *owner->run;
+            bridge->run = std::make_shared<CompiledExperiment>(
+                    cpu.source, cpu.task, cpu.noise_owner, cpu.limits, cpu.database);
+            bridge->run->cpu_selection = false;
+        }
         auto& run = *bridge->run;
-        CompiledExperiment::ExclusiveUse use(run);
         native_work([&]() {
             bridge->plan = std::make_shared<const CudaExperimentPlan>(build_cuda_experiment(run));
             return 0;

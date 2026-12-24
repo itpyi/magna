@@ -94,7 +94,7 @@ must be sampled. Two methods are available; both are unbiased and both use the s
 
 | Method | How it draws | Weight |
 |---|---|---|
-| `affine_support` (default) | Proposes a history uniformly from a linear family known to contain every possible history, then evaluates that history exactly | Physical history probability divided by proposal probability |
+| `affine_support` (default) | Proposes reports from affine supports that cover every possible history, then evaluates their masses exactly | Physical history probability divided by proposal probability |
 | `exact_marginal` | Draws each needed bit from its exact conditional probability | None |
 
 The affine-support method avoids a conditional marginal query for every sampled bit, at the price
@@ -107,6 +107,34 @@ and this setting has no effect; `compilation.sampled_history` in the inspect rep
 With `affine_support`, the complete weight of a draw is the noise weight times the history weight;
 `weights.ess` includes both factors. A history whose proposal lands on an interference zero
 contributes zero weight and stays in the averages.
+
+### Postselection and decoder calls
+
+On the CPU, `run` with `affine_support` can use the joint distribution of selection flags and decoder inputs.
+This applies to postselected tasks with external decoders, no requested records, no guarded noise and no recovery.
+An open flag can cost more to compile than a fixed flag.
+Preparation keeps fixed flags when the open decomposition exceeds its phase budget
+or when feedback moves later reports and the fixed network already requires a multi-term projection.
+
+The sampler tests necessary linear constraints before drawing reports and after decisions.
+Each unresolved decision can take either value.
+If a callback needs no new measurement bit, the current implementation keeps the full callback schedule.
+Once the remaining decisions cannot change the joint distribution, it can also condition
+the support of the next unresolved report on the flags and earlier reports.
+The support accounts for phase cancellation within each stabilizer term.
+Cancellations between terms can still give zero mass at final evaluation.
+
+When selection strictly shrinks the affine support, the sampler chooses the smaller support
+or its complement with equal probability, then draws uniformly within that set.
+This keeps the unselected history weight defined on both sets.
+When no accepted completion exists, the draw contributes zero to accepted quantities.
+Its weight uses the physical mass and proposal probability of the prefix actually sampled,
+summing over the unused suffix. The original noise likelihood ratio is unchanged.
+
+The proposal can change the number of decoder calls and the seeded stream compared with earlier versions.
+Changing the diagnostic window leaves the proposal and skipped calls unchanged.
+Individual `CompiledCircuit.sample` calls still execute the complete history.
+Exact enumeration, `exact_marginal`, explicit record requests and CUDA sampling keep their unselected proposals.
 
 ## Weight diagnostics
 

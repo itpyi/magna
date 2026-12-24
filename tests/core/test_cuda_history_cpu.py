@@ -3,7 +3,7 @@ import math
 import struct
 import unittest
 
-from magna import ControllerRegistry, _native, compile_circuit, parse_circuit
+from magna import ControllerRegistry, _native, compile_circuit, parse_circuit, run
 from magna.scalar import ExactScalar
 
 
@@ -76,6 +76,22 @@ class CudaHistoryCpuTests(unittest.TestCase):
             acceptance = math.ldexp(*expected[0])
             self.assertEqual(complete['proposal_rank'], 1)
             self.assertAlmostEqual(acceptance, 1 + (1-2*inputs[0])*math.sqrt(.5))
+
+    def test_open_cpu_flags_do_not_condition_cuda_histories(self):
+        text = ('H 0\nT 0\nT 0\nMX 0\nDETECTOR rec[-1]\nPOSTSELECT det[0]\n'
+                'CONTROL[copy] det[0] -> ctrl[0]\nCX ctrl[0] 1')
+        compiled, handle, _ = history(text)
+        seen = set()
+        for shot in range(16):
+            inputs = _native.cuda_history_replay(handle, 42, shot, (), ())
+            seen.add(inputs[0])
+            result = _native._cuda_history_cpu_reference(handle, 42, shot, (inputs,))
+            mass, accepted, error = map(number, result['masses'][0])
+            self.assertEqual((mass, accepted, error), (.5, .5*(1-inputs[0]), 0))
+        self.assertEqual(seen, {0, 1})
+        # Building the device-side plan must leave the CPU plan usable.
+        self.assertEqual(run(compiled, shots=16, seed=7)['completed'], 16)
+        self.assertEqual(compiled._execution.state()['reference_network_preparations'], 2)
 
     def test_saved_ctrl_inputs_and_replay_share_the_addressed_site(self):
         text = ('H 0\nM 0\nDETECTOR rec[-1]\n'

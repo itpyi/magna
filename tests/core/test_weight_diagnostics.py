@@ -64,12 +64,20 @@ class WeightDiagnosticsTests(unittest.TestCase):
                 self.compare(self.plan(text, records=(0, 1), sampler=sampler))
 
     def test_zero_contributions_count_and_nonzero_draws_keep_their_likelihood(self):
-        plan = self.plan('M(1/9) 0\nDETECTOR rec[-1]\nPOSTSELECT !det[0]\n'
-                         'CONTROL[parity] det[0] -> ctrl[0]\nCX ctrl[0] 3')
-        result = run(plan, shots=257, seed=42, weight_diagnostics_shots=17)
-        # Each accepted readout flip has likelihood (1/9)/(3/9).
+        text = 'M(1/9) 0\nDETECTOR rec[-1]\nPOSTSELECT !det[0]\nCONTROL[parity] det[0] -> ctrl[0]\nCX ctrl[0] 3'
+        # A requested record forces all callbacks and exposes every proposed readout flip.
+        reference = run(self.plan(text, records=(0,)), shots=257, seed=42, weight_diagnostics_shots=17)
         self.assertEqual(len(self.trace), 257)
-        self.assertAlmostEqual(result['estimates']['acceptance'], sum(bit for bit, in self.trace)/(3*257))
+        accepted = [bits for bits in self.trace if bits[0]]
+        self.assertTrue(0 < len(accepted) < 257)
+        self.trace.clear()
+        result = run(self.plan(text), shots=257, seed=42, weight_diagnostics_shots=17)
+        self.assertEqual(self.trace, accepted)
+        self.assertEqual(result['completed'], 257)
+        for key in ('weights', 'efficiency', 'estimates', 'standard_errors'):
+            self.assertEqual(result[key], reference[key])
+        # Each accepted readout flip has likelihood (1/9)/(3/9).
+        self.assertAlmostEqual(result['estimates']['acceptance'], len(accepted)/(3*257))
         self.assertEqual(result['estimates']['conditional_error'], 1)
         for text in ('M(1/9) 0', 'H 0\nM(1/9) 0', 'M(1) 0'):
             for target in (False, True):

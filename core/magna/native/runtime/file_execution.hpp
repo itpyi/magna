@@ -3,6 +3,7 @@
 #include "file_plans.hpp"
 #include "affine_proposal.hpp"
 #include "observation.hpp"
+#include "selection_support.hpp"
 #include "sampling.hpp"
 #include "marginal.hpp"
 #include <atomic>
@@ -203,7 +204,10 @@ struct CompiledExperiment {
     FileQueryFamily family;
     NamedRows sector_rows;
     Ket sector_support;
-    std::unique_ptr<SamplingNetworkPlan> history;
+    std::shared_ptr<SamplingNetworkPlan> history, acceptance;
+    bool cpu_selection = true, can_skip_suffix = false;
+    SelectionChecks selection_checks;
+    std::optional<TerminalProjection> projection;
     bool proposal = false;
     // Terminal cap rows in the sampling parent's certified label basis.
     std::map<std::string, std::vector<Bits>> completed_caps;
@@ -235,6 +239,10 @@ struct CompiledExperiment {
                 out.persistent_networks += payload.shared.size() != before;
             }
         out.proposal = history ? history->payload_bytes() : 0;
+        if(acceptance && history != acceptance) out.proposal += acceptance->payload_bytes();
+        out.proposal += NetworkPayload::rows(selection_checks.rows) + NetworkPayload::rows(selection_checks.flags.labels);
+        out.proposal += NetworkPayload::bits(selection_checks.expected) + selection_checks.ends.size() * sizeof(size_t);
+        if(projection) out.proposal += projection->payload_bytes();
         for(const auto& [purpose, rows] : completed_caps) out.proposal += NetworkPayload::rows(rows);
         auto continuation_bytes = [](const auto& map) {
             size_t bytes = 24;
@@ -300,17 +308,27 @@ struct CompiledExperiment {
             }
         }
         prepare_sector(*engine, target.get());
-        prepare_reference_network(*engine, "acceptance");
+        selection_checks = {};
+        projection.reset();
+        can_skip_suffix = false;
+        prepare_feedback_frames(*engine);
+        bool joint = cpu_selection && needs_history() && limits.capped_affine && !task.outcomes.empty() &&
+                task.boundaries.sample_records.empty() && source.guarded_ids.empty() && !source.recovery;
+        prepare_reference_network(*engine, "acceptance", joint);
         if(needs_history()) {
-            auto sampling = prepare_reference_network(*engine, "sampling");
-            auto tick = std::chrono::steady_clock::now();
-            history = std::make_unique<SamplingNetworkPlan>(sampling);
+            if(acceptance && !selection_checks.causal_prefix) history = acceptance;
+            else {
+                auto sampling = prepare_reference_network(*engine, "sampling");
+                auto tick = std::chrono::steady_clock::now();
+                history = std::make_shared<SamplingNetworkPlan>(sampling);
+                context.compile_seconds +=
+                        std::chrono::duration<double>(std::chrono::steady_clock::now() - tick).count();
+            }
             proposal = limits.capped_affine;
             if(proposal) {
                 for(auto& item : resources[stage])
                     if(item.first == "sampling") item.first = "sampling_capped";
             }
-            context.compile_seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - tick).count();
         }
         if(target) prepare_reference_network(*target, "fidelity");
         if(history) {
@@ -334,14 +352,23 @@ struct CompiledExperiment {
             prepare_caps(*engine, "acceptance");
             if(target) prepare_caps(*target, "fidelity");
             auto tick = std::chrono::steady_clock::now();
-            observation = prepare_observation(*history->parent, engine->reference_records.at("sampling"),
+            auto purpose = history == acceptance ? "acceptance" : "sampling";
+            observation = prepare_observation(*history->parent, engine->reference_records.at(purpose),
                     source.controls, source.recovery_controls ? &*source.recovery_controls : nullptr,
                     source.protocol.num_records, task.boundaries.sample_records, completed_caps);
+            // A decision-only callback still has to run and report failures,
+            // even if an earlier selector has already rejected the history.
+            can_skip_suffix = joint && std::all_of(observation.protocol.begin(), observation.protocol.end(),
+                    [](const auto& request) { return request.pending != 0; });
+            if(can_skip_suffix && acceptance && acceptance->contraction && !selection_checks.first &&
+                    observation.protocol.size() == 1 && !observation.protocol.front().affine)
+                projection.emplace(acceptance->contraction->clifford.columns, acceptance->parent->closed.size(),
+                        observation.protocol.front().rows, selection_checks.flags, task.outcomes);
             context.compile_seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - tick).count();
         }
         for(const auto& [stage, engine] : plans.prepared) {
             if(!engine->plan->compiled.plan.continuation) {
-                prepare_feedback_frames(*engine);
+                if(stage == "target") prepare_feedback_frames(*engine);
                 if(noise.has_actions) {
                     auto tick = std::chrono::steady_clock::now();
                     engine->prepare_noise_images(noise.actions);
@@ -470,11 +497,11 @@ public:
         if(!sector_rows.empty()) sector_support = engine.plan->affine_control_support(engine.rows(sector_rows));
     }
     std::shared_ptr<const ReferenceNetwork> prepare_reference_network(
-            FileBoundary& engine, const std::string& purpose) {
+            FileBoundary& engine, const std::string& purpose, bool joint = false) {
         auto found = engine.reference_networks.find(purpose);
         if(found != engine.reference_networks.end()) return found->second;
         auto tick = std::chrono::steady_clock::now();
-        auto kept = family.terminal_history;
+        auto kept = engine.rows(family.terminal_history);
         NamedRows events;
         std::vector<int> outcomes;
         if(purpose != "sampling") {
@@ -487,15 +514,45 @@ public:
                 outcomes.push_back(0);
             }
         }
-        auto reference_network =
-                std::make_shared<const ReferenceNetwork>(*engine.plan, engine.rows(kept), engine.rows(events), outcomes,
-                        engine.rows(sector_rows), purpose == "sampling" ? 0 : family.terminal_history.size());
+        auto physical = engine.rows(events);
+        auto closed = engine.rows(sector_rows);
+        std::shared_ptr<const ReferenceNetwork> reference_network;
+        auto capped = [&]() {
+            return std::make_shared<const ReferenceNetwork>(*engine.plan, kept, physical, outcomes,
+                    closed, purpose == "sampling" ? 0 : kept.size());
+        };
+        if(joint) {
+            // A multi-term projection at every cut can cost more than the
+            // unselected prefix and a scalar terminal contraction together.
+            if(SelectionChecks::moves_report(engine, source.controls, kept)) {
+                reference_network = capped();
+                if(SamplingNetworkPlan(reference_network).contraction) {
+                    std::lock_guard<std::mutex> lock(engine.plan->networks_mutex);
+                    engine.plan->networks.erase(reference_network->reference->boundary);
+                    reference_network.reset();
+                }
+            }
+            if(!reference_network) {
+                auto labels = kept;
+                labels.insert(labels.end(), physical.begin(), physical.end());
+                try {
+                    reference_network = std::make_shared<const ReferenceNetwork>(*engine.plan, labels,
+                            std::vector<Bits>{}, std::vector<int>{}, closed);
+                    acceptance = std::make_shared<SamplingNetworkPlan>(reference_network);
+                } catch(const PhaseBudgetError&) {
+                    // Open flags can exceed a budget satisfied by fixed caps.
+                    reference_network = capped();
+                }
+            }
+            selection_checks.prepare(*reference_network, engine, source.controls, kept, physical, outcomes,
+                    bool(acceptance));
+        } else reference_network = capped();
         std::vector<size_t> record_indices;
         size_t count = source.protocol.num_records + (source.recovery ? source.recovery->num_records : 0);
         record_indices.reserve(count);
         for(size_t j = 0; j < count; j++) record_indices.push_back(engine.records.at("m" + std::to_string(j)));
         engine.reference_records.emplace(purpose,
-                ReferenceRecordMap(reference_network, std::move(record_indices), engine.rows(family.terminal_history)));
+                ReferenceRecordMap(reference_network, std::move(record_indices), kept));
         engine.reference_networks[purpose] = reference_network;
         context.reference_network_preparations++;
         auto stage = purpose == "fidelity" ? "target" : source.stage("recovery");
@@ -539,7 +596,11 @@ public:
         const auto& parent = *engine.reference_networks.at(purpose);
         context.completed_history_reuses++;
         Scalar total;
-        if(!session.zero && !session.committed.boundary.zero) {
+        if(acceptance && purpose == "acceptance") {
+            auto& joint = session.selection_view(*acceptance, frame);
+            auto b = selection_checks.selected(joint, frame, {}, task.outcomes);
+            if(!b.zero) total = boundary_sum(joint.weighted(frame), b.events, b.outcomes, ws);
+        } else if(!session.zero && !session.committed.boundary.zero) {
             auto caps = parent.selection;
             for(const auto& recipe : observation.caps.at(purpose)) {
                 if(!recipe) throw std::invalid_argument("terminal reference requires the complete causal history");
@@ -563,6 +624,7 @@ public:
         };
         if(key(limits) != key(updated)) {
             history.reset();
+            acceptance.reset();
             observation = {};
             proposal = false;
             plans.clear();
@@ -611,12 +673,21 @@ public:
         engine.transport_noise(this->noise.actions, noise.drawn, frame);
         return frame;
     }
+    void zero_outputs(HistoryMasses& result) const {
+        result.moments.resize(task.boundaries.observables.size());
+        if(source.target) {
+            result.target_normalization = target_normalization;
+            result.target_success = Scalar();
+            result.error = Scalar();
+        }
+    }
     HistoryMasses evaluate(const ActualNoise& noise, const DecisionValues& values,
             const DecisionValues& recovery_values, const NamedRows& known, const std::vector<int>& outcomes,
             const Bits& sector = {}, SamplingNetworkSession* session = nullptr,
             const std::vector<Bits>* numerical = nullptr, const ReferenceRows* sampling_rows = nullptr,
             const Frame* supplied_frame = nullptr, std::optional<Frame>* cached_target = nullptr,
-            const Scalar* sampled_mass = nullptr, bool need_history = true) {
+            const Scalar* sampled_mass = nullptr, bool need_history = true,
+            const Scalar* accepted_mass = nullptr) {
         auto engine = plans.get(source.stage("recovery"));
         Frame local;
         if(!supplied_frame) {
@@ -648,7 +719,8 @@ public:
                 context.reference_network_resource_constructions += local->resource_constructions;
                 context.reference_network_coordinate_constructions += local->coordinate_constructions;
             }
-            context.reference_network_evaluations[proposal ? "sampling_capped" : "sampling"]++;
+            auto purpose = acceptance && acceptance == history ? "acceptance" : proposal ? "sampling_capped" : "sampling";
+            context.reference_network_evaluations[purpose]++;
             context.kernel_seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - tick).count();
         } else
             result.history = needs_history()
@@ -659,19 +731,16 @@ public:
             session->committed.synchronize(frame);
             session->update_common(frame);
         }
-        auto accepted_rows = !session ? history_coordinates(*engine, "acceptance", known, numerical) : ReferenceRows{};
-        result.acceptance = session
-                ? completed_total(*engine, "acceptance", frame, *session)
-                : reference_total_coordinates(*engine, "acceptance", frame, accepted_rows, outcomes, sector);
+        if(accepted_mass) result.acceptance = *accepted_mass;
+        else if(session) result.acceptance = completed_total(*engine, "acceptance", frame, *session);
+        else {
+            auto rows = history_coordinates(*engine, "acceptance", known, numerical);
+            result.acceptance = reference_total_coordinates(*engine, "acceptance", frame, rows, outcomes, sector);
+        }
         if(result.acceptance.zero()) {
             // A positive semidefinite accepted state with zero trace has zero
             // output moments and target overlap. History sampling and all decoders are complete.
-            result.moments.resize(task.boundaries.observables.size());
-            if(source.target) {
-                result.target_normalization = target_normalization;
-                result.target_success = Scalar();
-                result.error = Scalar();
-            }
+            zero_outputs(result);
             return result;
         }
         if(!task.boundaries.observables.empty()) {
@@ -741,6 +810,7 @@ private:
         CompiledExperiment& run;
         const ExecutionHooks& hooks;
         bool supplied;
+        bool aggregate = false, rejected = false, diagnostics = true;
         HistoryResult result;
         NoiseActions candidates;
         // Per inserted observation row: its reported bit and its reduced value
@@ -751,6 +821,7 @@ private:
         std::shared_ptr<FileBoundary> engine;
         Bits sector;
         Scalar sampled_mass{1};
+        std::optional<Scalar> accepted_mass;
         std::optional<SamplingNetworkSession> session;
 
         CausalSample(CompiledExperiment& run, const ExecutionHooks& hooks, bool supplied)
@@ -773,6 +844,18 @@ private:
                     engine->pack(run.source.original_faults(result.noise), result.noise.flips).faults);
             engine->transport_noise(run.noise.actions, result.noise.drawn, protocol_assignment.frame);
             if(run.proposal) result.proposal_denominator = Integer(1);
+            if(aggregate && run.selection_checks.excludes(protocol_assignment.frame)) {
+                run.context.check(run.limits);
+                // The empty prefix has proposal and unselected mass one.
+                // Sum over the unused suffix, keeping the original noise weight.
+                // Preserve the noise stream for fixed schedules. A nonempty
+                // affine envelope consumes one seed even at dimension zero.
+                if(!run.sector_support.columns.empty()) hooks.seed();
+                for(const auto& request : run.observation.protocol)
+                    if(!request.affine) hooks.seed();
+                reject_prefix();
+                return;
+            }
             prepare_sector_draw();
             prepare_session();
         }
@@ -807,6 +890,97 @@ private:
                         std::chrono::duration<double>(std::chrono::steady_clock::now() - tick).count();
             }
         }
+        void reject_prefix() {
+            // Trace the unused suffix in the unselected law. For an empty
+            // observation prefix only the uniform sector has been sampled.
+            rejected = true;
+            if(!diagnostics || observed.empty()) result.masses.history = sampled_mass;
+            else {
+                run.context.check(run.limits);
+                run.context.queries++;
+                result.masses.history = session->mass_committed(protocol_assignment.frame);
+                auto purpose = run.history == run.acceptance ? "acceptance" : "sampling_capped";
+                run.context.reference_network_evaluations[purpose]++;
+            }
+            run.zero_outputs(result.masses);
+        }
+        Bits projected_word(const ObservationRequest& request) {
+            // inputs() checked the query budget. This single evaluation also
+            // supplies the two masses when the surviving term is uniform.
+            run.context.queries++;
+            run.context.reference_network_evaluations["acceptance"]++;
+            const auto& frame = protocol_assignment.frame;
+            const auto& terms = session->weighted(frame);
+            if(terms.empty()) {
+                reject_prefix();
+                return {};
+            }
+            const auto& [coefficient, k] = terms.front();
+            const auto& flags = run.selection_checks.flags;
+            auto closed = run.acceptance->parent->closed.size();
+            std::optional<TerminalProjection> changed;
+            if(session->elimination != &run.acceptance->contraction->clifford)
+                changed.emplace(k.columns, closed, request.rows, flags, run.task.outcomes);
+            const auto& map = changed ? *changed : *run.projection;
+            auto origin = (k.base << closed) ^ session->actual_closed(frame);
+            auto rhs = map.required ^ parities(flags.labels, origin);
+            for(const auto& check : map.checks)
+                if(check.parity_and(rhs)) {
+                    reject_prefix();
+                    return {};
+                }
+            auto base = parities(request.rows.labels, origin) ^ xors(map.shifts, rhs);
+            auto [word, inside] = draw_selection(std::move(base), map.selected, map.extra, hooks.seed(),
+                    *result.proposal_denominator);
+            if(std::all_of(k.linear.begin(), k.linear.end(), [](int v) { return v == 0; }) &&
+                    std::all_of(k.upper.begin(), k.upper.end(), [](const Bits& row) { return row.empty(); })) {
+                auto point = coefficient * omega(k.phase, k.power);
+                sampled_mass = point;
+                sampled_mass.power += int64_t(map.history_power);
+                accepted_mass = inside ? point : Scalar();
+                if(inside) accepted_mass->power += int64_t(map.accepted_power);
+            }
+            return word;
+        }
+        // The shared closed and history generators precede any extra flag
+        // labels, so the earlier observation echelon embeds without a relabel.
+        Bits terminal_word(const ObservationRequest& request) {
+            if(run.projection) return projected_word(request);
+            const auto& frame = protocol_assignment.frame;
+            auto& joint = session->selection_view(*run.acceptance, frame);
+            auto b = run.selection_checks.selected(joint, frame, request.rows, run.task.outcomes);
+            Ket selected, full;
+            if(b.zero) selected.zero = true;
+            else if(run.acceptance->contraction) {
+                const auto& terms = joint.weighted(frame);
+                if(terms.empty()) {
+                    reject_prefix();
+                    return {};
+                }
+                const auto& support = terms.front().second;
+                selected = project_support(support, b.keep, b.events, b.outcomes);
+                selected.base ^= b.offset;
+                // Selection cannot increase the projected rank. Equal
+                // dimension already certifies the full proposal support.
+                if(!selected.zero && selected.columns.size() == support.columns.size())
+                    return propose_selected(selected, selected, hooks.seed(), *result.proposal_denominator);
+                if(!selected.zero) {
+                    const auto& prefix = joint.committed.boundary;
+                    full = project_support(support, b.keep, prefix.events, prefix.outcomes);
+                    full.base ^= b.offset;
+                }
+            } else {
+                // Condition every term independently. Cross-term cancellation
+                // remains the responsibility of the exact final contraction.
+                selected = joint.support_projected(frame, b.keep.size(), b.keep, b.events, b.outcomes, b.offset, false);
+                if(!selected.zero) full = joint.support_committed(frame, request.rows);
+            }
+            if(selected.zero) {
+                reject_prefix();
+                return {};
+            }
+            return propose_selected(selected, full, hooks.seed(), *result.proposal_denominator);
+        }
         // Reported values of one prepared request; offsets are the expressions'
         // decision-dependent constants.
         std::vector<int> inputs(const ObservationRequest& request, const std::vector<int>& offsets) {
@@ -819,14 +993,18 @@ private:
                 else if(run.proposal) {
                     run.context.check(run.limits);
                     auto tick = std::chrono::steady_clock::now();
-                    auto support = session->support_committed(frame, request.rows);
+                    bool terminal = aggregate && run.acceptance && request.index >= run.selection_checks.first;
+                    Ket support;
+                    if(terminal) word = terminal_word(request);
+                    else support = session->support_committed(frame, request.rows);
                     run.context.support_updates++;
                     run.context.support_seconds +=
                             std::chrono::duration<double>(std::chrono::steady_clock::now() - tick).count();
+                    if(rejected) return {};
                     // A previous affine envelope can admit an interference-zero
                     // prefix. Complete its remaining decisions deterministically;
                     // its final zero weight remains in the average, without redraw.
-                    if(!support.zero) {
+                    if(!terminal && !support.zero) {
                         auto dimension = support.columns.size();
                         *result.proposal_denominator = result.proposal_denominator->shift(dimension);
                         support.linear.resize(dimension);
@@ -920,7 +1098,15 @@ private:
                     std::vector<int> offsets;
                     offsets.reserve(call.inputs.size());
                     for(const auto& input : call.inputs) offsets.push_back(offset(input));
-                    auto bits = inputs(request, offsets), out = invoke(stage, j, bits, call.outputs.size());
+                    if(aggregate && j && run.selection_checks.excludes(protocol_assignment.frame, j))
+                        reject_prefix();
+                    auto bits = rejected ? std::vector<int>{} : inputs(request, offsets);
+                    if(rejected) {
+                        for(size_t k = j; k < requests.size(); k++)
+                            if(requests[k].pending && !requests[k].affine) hooks.seed();
+                        return;
+                    }
+                    auto out = invoke(stage, j, bits, call.outputs.size());
                     if(stage == "protocol") result.decoder_calls++;
                     else result.recovery_decoder_calls++;
                     for(size_t k = 0; k < out.size(); k++) {
@@ -935,26 +1121,27 @@ private:
                 }
             }
         }
-        HistoryResult finish(bool diagnostics, bool pending_weight) {
+        HistoryResult finish(bool pending_weight) {
             const auto& schedule = run.observation;
             controllers(run.source.controls, schedule.protocol, values, "protocol");
             if(schedule.samples)
                 result.samples = inputs(*schedule.samples, std::vector<int>(run.task.boundaries.sample_records.size()));
             if(run.source.recovery)
                 controllers(*run.source.recovery_controls, schedule.recovery, recovery_values, "recovery");
-            if(run.history)
+            if(!rejected && run.history)
                 result.masses = run.evaluate(result.noise, values, recovery_values, {}, observed, sector,
                         session ? &*session : nullptr, &schedule.rows, &schedule.coordinates,
-                        &protocol_assignment.frame, nullptr, run.proposal ? nullptr : &sampled_mass,
-                        diagnostics || !run.proposal);
-            else run.evaluate_frames(result, values, recovery_values, protocol_assignment.frame, sampled_mass, pending_weight);
-            if(session) {
-                run.context.support_geometry_updates += session->geometry_updates;
-                run.context.support_geometry_reuses += session->geometry_reuses;
-                run.context.support_term_visits += session->term_visits;
-                run.context.support_tensor_expansions += session->tensor_expansions;
-                run.context.reference_network_resource_constructions += session->resource_constructions;
-                run.context.reference_network_coordinate_constructions += session->coordinate_constructions;
+                        &protocol_assignment.frame, nullptr, run.proposal && !accepted_mass ? nullptr : &sampled_mass,
+                        diagnostics || !run.proposal, accepted_mass ? &*accepted_mass : nullptr);
+            else if(!rejected)
+                run.evaluate_frames(result, values, recovery_values, protocol_assignment.frame, sampled_mass, pending_weight);
+            for(auto* view = session ? &*session : nullptr; view; view = view->terminal.get()) {
+                run.context.support_geometry_updates += view->geometry_updates;
+                run.context.support_geometry_reuses += view->geometry_reuses;
+                run.context.support_term_visits += view->term_visits;
+                run.context.support_tensor_expansions += view->tensor_expansions;
+                run.context.reference_network_resource_constructions += view->resource_constructions;
+                run.context.reference_network_coordinate_constructions += view->coordinate_constructions;
             }
             result.sampled_parities = observed.size();
             return std::move(result);
@@ -967,18 +1154,21 @@ public:
         CausalSample draw_state(*this, hooks, bool(supplied));
         draw_state.result.noise = supplied ? std::move(*supplied) : draw(hooks);
         draw_state.initialize();
-        return draw_state.finish(true, false);
+        return draw_state.finish(false);
     }
     // Aggregate-only draw. The likelihood of a zero row and the unselected
     // mass under an affine proposal are never exposed to single-draw callers.
-    HistoryResult sample_without_diagnostics(const ExecutionHooks& hooks) {
+    HistoryResult sample_batch(const ExecutionHooks& hooks, bool diagnostics) {
         if(!complete) prepare();
         CausalSample draw_state(*this, hooks, false);
         NoiseCounts counts;
-        const bool pending = !noise.factor_powers.empty();
+        draw_state.aggregate = can_skip_suffix;
+        draw_state.diagnostics = diagnostics;
+        const bool pending = !diagnostics && !noise.factor_powers.empty();
         draw_state.result.noise = draw(hooks, pending ? &counts : nullptr);
         draw_state.initialize();
-        auto result = draw_state.finish(false, pending);
+        if(draw_state.rejected) return std::move(draw_state.result);
+        auto result = draw_state.finish(pending);
         if(pending && !result.masses.acceptance.zero()) counts.complete(noise, result.noise);
         return result;
     }
