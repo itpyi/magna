@@ -77,14 +77,64 @@ jobs:
       - name: Build and test from source (Python 3.14)
         if: ${{ !cancelled() && steps.py314.outcome == 'success' }}
         run: *test-source
+  shortage:
+    name: Check macOS runner availability
+    needs: [source, wheel, macos]
+    if: >-
+      always() && github.event_name == 'pull_request' &&
+      needs.source.result == 'success' && needs.wheel.result == 'success' &&
+      needs.macos.result != 'success'
+    runs-on: ubuntu-latest
+    permissions: &verification-read
+      contents: read
+      actions: read
+      checks: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Require a confirmed failure to acquire a Mac
+        env: &verification-env
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: python3 -I scripts/macos_verification.py request
+  approval:
+    name: Confirm the local macOS report
+    needs: shortage
+    if: always() && needs.shortage.result == 'success'
+    runs-on: ubuntu-latest
+    environment: macos-verification
+    permissions: {}
+    steps:
+      # Never check out or execute contributor code in the protected job.
+      - run: echo 'Review the report for this merge commit in the PR.'
   passed:
     name: Tests passed
     if: always()
-    needs: [source, wheel, macos]
+    needs: [source, wheel, macos, shortage, approval]
     runs-on: ubuntu-latest
+    permissions: *verification-read
     steps:
-      - name: Check that every test job succeeded
+      - name: Require Linux tests and either hosted macOS or approved local verification
+        env:
+          SOURCE: ${{ needs.source.result }}
+          WHEEL: ${{ needs.wheel.result }}
+          MACOS: ${{ needs.macos.result }}
+          SHORTAGE: ${{ needs.shortage.result }}
+          APPROVAL: ${{ needs.approval.result }}
         run: |
-          test "${{ needs.source.result }}" = success
-          test "${{ needs.wheel.result }}" = success
-          test "${{ needs.macos.result }}" = success
+          test "$SOURCE" = success
+          test "$WHEEL" = success
+          if [ "$MACOS" != success ]; then
+            test "$SHORTAGE" = success
+            test "$APPROVAL" = success
+          fi
+      - if: needs.macos.result != 'success'
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Verify the approved report for this attempt
+        if: needs.macos.result != 'success'
+        env: *verification-env
+        run: python3 -I scripts/macos_verification.py confirm
