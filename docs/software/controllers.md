@@ -122,11 +122,10 @@ The [TQD example](example-tqd.md) applies this pattern to a matching decoder wit
 POSTSELECT !ctrl[7]
 ```
 
-A decoder whose decision can still determine acceptance must run.
-The CPU `run` path with `affine_support` can skip remaining calls when every completion would be rejected.
-Skipped calls have no side effects and cannot report decoder failures.
-Use `CompiledCircuit.sample` for a complete callback trace.
 Rejected draws remain in the statistics with zero accepted mass.
+When a draw is certain to be rejected whatever the remaining decoders return, `run` can skip those calls,
+so a decoder may run in only some of the draws.
+[Skipped decoder calls](sampling.md#skipped-decoder-calls) lists when this happens and how to keep every call.
 
 Acceptance and error are independent: `POSTSELECT` defines what counts
 as accepted, and the [task](tasks.md#choose-the-error-definition) defines what counts as wrong.
@@ -148,9 +147,9 @@ If a decoder's contribution cancels symbolically and only a parity remains, the 
 
 A decision only switches the gates it controls; the prepared task is reused for every decision.
 A decoder that fails to restore the ideal state does not abort the draw; the error metric records the outcome.
-The proposal may favor reports compatible with postselection.
-The decoder still sees only its declared inputs. Neither the selection test nor the ideal-target
-comparison supplies extra information to it.
+A decoder sees only its declared inputs. It is never told whether the draw will be accepted
+or how the output compares with the ideal state.
+With `affine_support`, inputs that postselection can accept may be proposed more often; the weight corrects for this.
 
 `magna inspect` lists every binding with the records it depends on, and reports the
 route as `linear` or `nonlinear`.
