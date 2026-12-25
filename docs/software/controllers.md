@@ -122,8 +122,12 @@ The [TQD example](example-tqd.md) applies this pattern to a matching decoder wit
 POSTSELECT !ctrl[7]
 ```
 
-The decoder still runs for rejected histories, and the rejected draws remain in the statistics
-with zero accepted mass. Acceptance and error are independent: `POSTSELECT` defines what counts
+Rejected draws remain in the statistics with zero accepted mass.
+If the draw already contradicts a `POSTSELECT` condition, `run` can skip the remaining decoder calls,
+so your decoder may run in only some of the draws.
+[Skipped decoder calls](sampling.md#skipped-decoder-calls) says when this happens and how to keep every call.
+
+Acceptance and error are independent: `POSTSELECT` defines what counts
 as accepted, and the [task](tasks.md#choose-the-error-definition) defines what counts as wrong.
 To score a decoder's prediction, add its register to a logical observable,
 `OBSERVABLE_INCLUDE(0) rec[-1] ctrl[0]`, and list that observable in `error_observables`.
@@ -143,7 +147,8 @@ If a decoder's contribution cancels symbolically and only a parity remains, the 
 
 A decision only switches the gates it controls; the prepared task is reused for every decision.
 A decoder that fails to restore the ideal state does not abort the draw; the error metric records the outcome.
-Final postselection and the ideal-target comparison never condition the bits a decoder saw.
+A decoder sees only its declared inputs. It is never told whether the draw will be accepted
+or how the output compares with the ideal state.
 
 `magna inspect` lists every binding with the records it depends on, and reports the
 route as `linear` or `nonlinear`.

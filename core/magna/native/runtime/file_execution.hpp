@@ -3,6 +3,7 @@
 #include "file_plans.hpp"
 #include "affine_proposal.hpp"
 #include "observation.hpp"
+#include "selection_support.hpp"
 #include "sampling.hpp"
 #include "marginal.hpp"
 #include <atomic>
@@ -205,6 +206,7 @@ struct CompiledExperiment {
     Ket sector_support;
     std::unique_ptr<SamplingNetworkPlan> history;
     bool proposal = false;
+    SelectionChecks selection_checks;
     // Terminal cap rows in the sampling parent's certified label basis.
     std::map<std::string, std::vector<Bits>> completed_caps;
     // Fixed causal observation schedule; draws supply only reported values.
@@ -235,6 +237,8 @@ struct CompiledExperiment {
                 out.persistent_networks += payload.shared.size() != before;
             }
         out.proposal = history ? history->payload_bytes() : 0;
+        out.proposal += NetworkPayload::rows(selection_checks.rows) + NetworkPayload::bits(selection_checks.expected) +
+                selection_checks.ends.size() * sizeof(size_t);
         for(const auto& [purpose, rows] : completed_caps) out.proposal += NetworkPayload::rows(rows);
         auto continuation_bytes = [](const auto& map) {
             size_t bytes = 24;
@@ -350,6 +354,15 @@ struct CompiledExperiment {
                 }
             }
             engine->plan->finish_preparation();
+        }
+        // Keep all calls when a decoder only consumes already known inputs.
+        if(proposal && !task.outcomes.empty() && task.boundaries.sample_records.empty() &&
+                source.guarded_ids.empty() && !source.recovery &&
+                std::all_of(observation.protocol.begin(), observation.protocol.end(),
+                        [](const auto& request) { return request.pending != 0; })) {
+            auto tick = std::chrono::steady_clock::now();
+            selection_checks = SelectionChecks(*engine->reference_networks.at("acceptance"), *engine, source.controls);
+            context.compile_seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - tick).count();
         }
         complete = true;
     }
@@ -564,6 +577,7 @@ public:
         if(key(limits) != key(updated)) {
             history.reset();
             observation = {};
+            selection_checks = {};
             proposal = false;
             plans.clear();
             resources.clear();
@@ -611,6 +625,32 @@ public:
         engine.transport_noise(this->noise.actions, noise.drawn, frame);
         return frame;
     }
+    // A positive semidefinite accepted state with zero trace has zero
+    // output moments and target overlap, even with an unfinished history.
+    void zero_outputs(HistoryMasses& result) const {
+        result.moments.resize(task.boundaries.observables.size());
+        if(source.target) {
+            result.target_normalization = target_normalization;
+            result.target_success = Scalar();
+            result.error = Scalar();
+        }
+    }
+    // The unselected mass uses the same sampling network for a prefix
+    // stopped by postselection and for a complete history.
+    Scalar history_mass(SamplingNetworkSession& session, const Frame& frame,
+            const ReferenceRows* rows = nullptr, const std::vector<int>& outcomes = {}) {
+        context.check(limits);
+        context.queries++;
+        auto tick = std::chrono::steady_clock::now();
+        auto mass = rows ? session.mass_coordinates(frame, *rows, outcomes) : session.mass_committed(frame);
+        if(rows) {
+            context.reference_network_resource_constructions += session.resource_constructions;
+            context.reference_network_coordinate_constructions += session.coordinate_constructions;
+        }
+        context.reference_network_evaluations[proposal ? "sampling_capped" : "sampling"]++;
+        context.kernel_seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - tick).count();
+        return mass;
+    }
     HistoryMasses evaluate(const ActualNoise& noise, const DecisionValues& values,
             const DecisionValues& recovery_values, const NamedRows& known, const std::vector<int>& outcomes,
             const Bits& sector = {}, SamplingNetworkSession* session = nullptr,
@@ -639,17 +679,7 @@ public:
                 local.emplace(*history, *engine->plan, sector);
                 session = &*local;
             }
-            context.check(limits);
-            context.queries++;
-            auto tick = std::chrono::steady_clock::now();
-            result.history =
-                    local ? session->mass_coordinates(frame, *sampling_rows, outcomes) : session->mass_committed(frame);
-            if(local) {
-                context.reference_network_resource_constructions += local->resource_constructions;
-                context.reference_network_coordinate_constructions += local->coordinate_constructions;
-            }
-            context.reference_network_evaluations[proposal ? "sampling_capped" : "sampling"]++;
-            context.kernel_seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - tick).count();
+            result.history = history_mass(*session, frame, local ? sampling_rows : nullptr, outcomes);
         } else
             result.history = needs_history()
                     ? reference_total_coordinates(*engine, "sampling", frame, *sampling_rows, outcomes, sector)
@@ -664,14 +694,7 @@ public:
                 ? completed_total(*engine, "acceptance", frame, *session)
                 : reference_total_coordinates(*engine, "acceptance", frame, accepted_rows, outcomes, sector);
         if(result.acceptance.zero()) {
-            // A positive semidefinite accepted state with zero trace has zero
-            // output moments and target overlap. History sampling and all decoders are complete.
-            result.moments.resize(task.boundaries.observables.size());
-            if(source.target) {
-                result.target_normalization = target_normalization;
-                result.target_success = Scalar();
-                result.error = Scalar();
-            }
+            zero_outputs(result);
             return result;
         }
         if(!task.boundaries.observables.empty()) {
@@ -741,6 +764,8 @@ private:
         CompiledExperiment& run;
         const ExecutionHooks& hooks;
         bool supplied;
+        const SelectionChecks* checks = nullptr;
+        bool rejected = false;
         HistoryResult result;
         NoiseActions candidates;
         // Per inserted observation row: its reported bit and its reduced value
@@ -773,8 +798,23 @@ private:
                     engine->pack(run.source.original_faults(result.noise), result.noise.flips).faults);
             engine->transport_noise(run.noise.actions, result.noise.drawn, protocol_assignment.frame);
             if(run.proposal) result.proposal_denominator = Integer(1);
+            if(checks && checks->excludes(protocol_assignment.frame, 0)) {
+                if(!run.sector_support.columns.empty()) hooks.seed();
+                reject(0);
+                return;
+            }
             prepare_sector_draw();
             prepare_session();
+        }
+        void reject(size_t next) {
+            run.context.check(run.limits);
+            rejected = true;
+            // Reserve the seeds normally consumed by the remaining nonempty
+            // proposals so later noise draws stay aligned on fixed schedules.
+            const auto& requests = run.observation.protocol;
+            for(size_t j = next; j < requests.size(); j++)
+                if(!requests[j].affine) hooks.seed();
+            run.zero_outputs(result.masses);
         }
         void prepare_sector_draw() {
             if(!run.sector_rows.empty()) {
@@ -916,6 +956,10 @@ private:
                     apply_conditional_noise(call);
                 } else {
                     size_t j = request.index;
+                    if(checks && j && checks->excludes(protocol_assignment.frame, j)) {
+                        reject(j);
+                        return;
+                    }
                     const auto& call = metadata.callbacks[j];
                     std::vector<int> offsets;
                     offsets.reserve(call.inputs.size());
@@ -937,12 +981,17 @@ private:
         }
         HistoryResult finish(bool diagnostics, bool pending_weight) {
             const auto& schedule = run.observation;
-            controllers(run.source.controls, schedule.protocol, values, "protocol");
+            if(!rejected) controllers(run.source.controls, schedule.protocol, values, "protocol");
             if(schedule.samples)
                 result.samples = inputs(*schedule.samples, std::vector<int>(run.task.boundaries.sample_records.size()));
             if(run.source.recovery)
                 controllers(*run.source.recovery_controls, schedule.recovery, recovery_values, "recovery");
-            if(run.history)
+            if(rejected) {
+                // The omitted suffix sums to one conditionally. Before the
+                // first observation, even the sector has not been sampled.
+                if(diagnostics)
+                    result.masses.history = session ? run.history_mass(*session, protocol_assignment.frame) : Scalar(1);
+            } else if(run.history)
                 result.masses = run.evaluate(result.noise, values, recovery_values, {}, observed, sector,
                         session ? &*session : nullptr, &schedule.rows, &schedule.coordinates,
                         &protocol_assignment.frame, nullptr, run.proposal ? nullptr : &sampled_mass,
@@ -971,14 +1020,15 @@ public:
     }
     // Aggregate-only draw. The likelihood of a zero row and the unselected
     // mass under an affine proposal are never exposed to single-draw callers.
-    HistoryResult sample_without_diagnostics(const ExecutionHooks& hooks) {
+    HistoryResult sample_batch(const ExecutionHooks& hooks, bool diagnostics) {
         if(!complete) prepare();
         CausalSample draw_state(*this, hooks, false);
         NoiseCounts counts;
-        const bool pending = !noise.factor_powers.empty();
+        if(!selection_checks.rows.empty()) draw_state.checks = &selection_checks;
+        const bool pending = !diagnostics && !noise.factor_powers.empty();
         draw_state.result.noise = draw(hooks, pending ? &counts : nullptr);
         draw_state.initialize();
-        auto result = draw_state.finish(false, pending);
+        auto result = draw_state.finish(diagnostics, pending);
         if(pending && !result.masses.acceptance.zero()) counts.complete(noise, result.noise);
         return result;
     }

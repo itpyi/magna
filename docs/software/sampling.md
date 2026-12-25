@@ -108,6 +108,44 @@ With `affine_support`, the complete weight of a draw is the noise weight times t
 `weights.ess` includes both factors. A history whose proposal lands on an interference zero
 contributes zero weight and stays in the averages.
 
+### Skipped decoder calls
+
+Faults, reported flips and earlier decisions can contradict a `POSTSELECT` condition
+whatever the remaining decoders return.
+With `affine_support`, `run` on the CPU checks for this before each decoder call.
+When it finds a contradiction, it skips the remaining calls and counts the draw as rejected.
+
+It does this for tasks that meet all of these conditions:
+
+- The circuit has a `POSTSELECT` condition and at least one external decoder.
+- Every external decoder call reads at least one measurement bit that the bits read by earlier calls do not determine.
+- The task requests no `sample_records`.
+- The circuit has no [conditional error channels](noise.md#conditional-error-channels), and the task has no terminal recovery.
+
+What this means for your run:
+
+- **Estimates** of acceptance and joint error remain unbiased. Skipped draws count toward `shots` and stay in the averages with zero accepted mass.
+  The conditional error is a ratio of these two, so it can be biased at finite sample sizes, with or without skipped calls.
+- **Resources**: the prepared networks and their [representation ranks](architecture/compiler.md#reading-the-inspect-report) stay the same.
+  The number of evaluations during the run, `resources.queries`, can be lower.
+- **Run time** falls most when many draws are stopped and the decoders are slow. When few are stopped, expect about the same time.
+- **Weight diagnostics** count only the part of a stopped draw that was sampled,
+  so the mean weight and effective sample size can differ from a run that makes every call.
+- **Your decoder** may run in only some of the draws. Do not use it to count draws or to log every history.
+  A skipped call cannot report an error.
+
+The check does not find every rejected draw. A draw can make all its calls
+and still have zero acceptance, for example because of quantum interference.
+
+If you need every call, do one of the following:
+
+- add a measurement record to `sample_records`;
+- select `exact_marginal`;
+- draw one at a time with `CompiledCircuit.sample`.
+
+[Exact enumeration](enumeration.md) and the [CUDA sampler](cuda.md) do not skip decoder calls this way.
+[Compilation and sampling](architecture/compiler.md#stopping-a-draw-early) explains how the check works.
+
 ## Weight diagnostics
 
 Importance sampling and the `affine_support` history sampler give each draw a weight.

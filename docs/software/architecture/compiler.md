@@ -55,6 +55,33 @@ Exact enumeration runs the same steps for every low-weight fault pattern and eve
 history it can reach, and sums the masses instead of averaging them.
 Both keep draws with zero acceptance, and both use the same target overlap.
 
+## Stopping a draw early
+
+On the CPU, `run` can end a draw before every decoder has run.
+[Skipped decoder calls](../sampling.md#skipped-decoder-calls) lists the tasks this applies to.
+
+The check changes nothing in the reference networks.
+Postselection stays fixed while the acceptance and fidelity networks are eliminated,
+because leaving those bits open can keep more phase coordinates and increase the number of stabilizer terms.
+Decoder inputs still come from the sampling network, with the same proposal.
+
+Preparation derives the check from the acceptance network it has already built:
+
+1. It reads the linear equation that each postselection bit satisfies.
+2. It treats every path variable and every decision not yet made as unknown, and eliminates them over GF(2).
+3. What remains are parity conditions on the faults, reported flips and decisions made so far.
+   Each condition is assigned to the first point in the draw where it no longer involves an unknown.
+
+During a draw the sampler tests the conditions that have become available, first after drawing the faults
+and then before each later decoder call.
+If one fails, no measurement history or later decision can satisfy postselection, and the draw ends with zero accepted mass.
+The conditions are necessary but not sufficient: they do not see a history whose amplitudes cancel.
+Such a draw continues, and the acceptance network gives it zero mass.
+
+The weight of a stopped draw is its noise weight times a history factor.
+That factor is the probability of the sampled part of the history, before postselection, divided by its proposal probability.
+It is one if no history was sampled.
+
 ## Reading the inspect report
 
 | Field | Meaning |
@@ -65,6 +92,10 @@ Both keep draws with zero acceptance, and both use the same target overlap.
 | `sampled_history`, `conditional_noise` | Whether measurement bits are sampled, and whether guarded channels are present |
 | `reference_scope`, `guarded_noise_coverage` | Fixed descriptions of how the prepared networks cover later queries and guarded error channels |
 | `preparation_seconds` | Preparation time |
+
+The term count is `reference_terms`. Table I of the accompanying paper lists it for each network as the *representation rank*.
+The cost of evaluating a network grows with this number. When you compare two versions of a task or of magna,
+compare it network by network, because a maximum over all networks can hide an increase in one of them.
 
 An entry's `reference_outcomes` are the measurement outcomes at which that network was prepared;
 other outcomes are reached by Pauli updates.
