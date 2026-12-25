@@ -124,8 +124,10 @@ It does this for tasks that meet all of these conditions:
 
 What this means for your run:
 
-- **Estimates** stay unbiased. Skipped draws count toward `shots` and stay in the averages with zero accepted mass.
-- **Resources** stay the same. The prepared networks and the [resource report](options.md#reading-the-resource-report) do not depend on it.
+- **Estimates** of acceptance and joint error remain unbiased. Skipped draws count toward `shots` and stay in the averages with zero accepted mass.
+  The conditional error is a ratio of these two, so it can be biased at finite sample sizes, with or without skipped calls.
+- **Resources**: the prepared networks and their [representation ranks](architecture/compiler.md#reading-the-inspect-report) stay the same.
+  The number of evaluations during the run, `resources.queries`, can be lower.
 - **Run time** falls most when many draws are stopped and the decoders are slow. When few are stopped, expect about the same time.
 - **Weight diagnostics** count only the part of a stopped draw that was sampled,
   so the mean weight and effective sample size can differ from a run that makes every call.
