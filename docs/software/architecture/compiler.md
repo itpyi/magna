@@ -84,7 +84,7 @@ Building the table costs time and memory, so a short run can take longer.
 
 On the CPU, `run` can end a draw before any network evaluation, even on tasks without decoders.
 It can also end a draw between decoder calls.
-[Skipped decoder calls](../sampling.md#skipped-decoder-calls) lists the tasks this applies to.
+[Draws stopped early](../sampling.md#draws-stopped-early) lists the tasks this applies to.
 
 The check changes nothing in the reference networks.
 Postselection stays fixed while the acceptance and fidelity networks are eliminated,

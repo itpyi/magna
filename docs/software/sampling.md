@@ -108,13 +108,39 @@ With `affine_support`, the complete weight of a draw is the noise weight times t
 `weights.ess` includes both factors. A history whose proposal lands on an interference zero
 contributes zero weight and stays in the averages.
 
-### Skipped decoder calls
+## Draws stopped early
 
-For tasks without sampled measurement histories, CPU `run` can also rule out postselection
-before evaluating the acceptance network, provided there is no terminal recovery.
-The draw counts toward `shots` with zero accepted and error mass, and keeps its noise weight for diagnostics.
-This can reduce the query count and allow more draws to finish under `max_queries`.
-See [projecting faults onto queries](architecture/compiler.md#projecting-faults-onto-queries).
+The faults and reported flips of a draw can already contradict a `POSTSELECT` condition.
+On the CPU, `run` can then end the draw early.
+The draw counts toward `shots` and stays in the averages with zero accepted mass and zero error mass.
+What is skipped depends on whether the task samples measurement bits.
+
+### Tasks that sample no measurement bits
+
+A task with no external decoders, no [conditional error channels](noise.md#conditional-error-channels)
+and no `sample_records` samples only faults; its inspect report shows `compilation.sampled_history` as `false`.
+If the circuit has a `POSTSELECT` condition and the task has no terminal recovery,
+`run` tests each draw right after drawing its faults and does not evaluate a draw that fails the test.
+
+What this means for your run:
+
+- **Estimates, standard errors and weight diagnostics** are the same as without the test.
+  A stopped draw would have been evaluated to zero accepted mass, and it keeps its noise weight.
+- **Resources**: the prepared networks and their [representation ranks](architecture/compiler.md#reading-the-inspect-report) stay the same.
+  A stopped draw counts no evaluation, so `resources.queries` can be lower
+  and a run limited by `max_queries` can complete more draws.
+- **Run time** falls most when postselection rejects many draws.
+  On its first call for a compiled circuit, `run` prepares a table of how each fault affects the prepared networks,
+  so a very short run can take slightly longer;
+  see [projecting faults onto queries](architecture/compiler.md#projecting-faults-onto-queries).
+
+The test does not find every rejected draw. A draw can pass it and still have zero acceptance,
+for example because of quantum interference; `run` then evaluates it as usual.
+
+`CompiledCircuit.sample`, [exact enumeration](enumeration.md) and the [CUDA sampler](cuda.md) do not apply this test.
+[Compilation and sampling](architecture/compiler.md#stopping-a-draw-early) explains how the test works.
+
+### Skipped decoder calls
 
 Faults, reported flips and earlier decisions can contradict a `POSTSELECT` condition
 whatever the remaining decoders return.
