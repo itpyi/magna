@@ -64,6 +64,50 @@ class BatchReuseTests(unittest.TestCase):
         self.assertEqual(states[0], states[1])
         self.assertNotEqual(states[0], Random(3).getstate())
 
+    def test_projected_noise_preserves_the_stream_across_feedback_and_stops(self):
+        traces = []
+        def simulate(rng, chunks, fail=False):
+            seen = []
+            registry = ControllerRegistry()
+            def parity(bits, config):
+                seen.append(tuple(bits))
+                if fail and len(seen) == 19:
+                    raise RuntimeError('prefix failure')
+                return (sum(bits) % 2,)
+            registry.register('parity', parity, version='1')
+            circuit = parse_circuit(
+                'M(1/7) 0\nH 1 2\nT 1\nMX(1/8) 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n'
+                'POSTSELECT det[0]\nCONTROL[parity] det[1] -> ctrl[0]\nPOSTSELECT !ctrl[0]\n'
+                'CX ctrl[0] 2\nT 2\nMX 2\nDETECTOR rec[-1]\n'
+                'CONTROL[parity] det[2] ctrl[0] -> ctrl[1]\nCX ctrl[1] 3\nZ_ERROR(1/10) 4',
+                controllers=registry)
+            plan = compile_circuit(circuit, task={'outputs': [3]}, ideal_state=parse_circuit('I 0'),
+                                   sampling={'method': 'importance', 'proposal_scale': '2'})
+            plan._configure_execution()
+            handle = _native.make_file_batch()
+            try:
+                for count in chunks:
+                    _native.advance_file_batch(plan._execution.handle, handle, rng, count)
+            except ValueError as exc:
+                self.assertTrue(fail)
+                self.assertIn('prefix failure', str(exc))
+            finally:
+                plan._sync_execution()
+            summary = _native.file_batch_summary(handle)
+            if fail:
+                self.assertEqual(len(seen), 19)
+            else:
+                self.assertEqual(summary['completed'], 129)
+                self.assertTrue(any(len(bits) == 2 for bits in seen))
+            traces.append((summary, seen, rng.getstate()))
+        for fail in (False, True):
+            traces.clear()
+            simulate(PythonRandom(42), [1]*129, fail)
+            simulate(Random(42), [129], fail)
+            simulate(Random(42), [17, 0, 31, 33, 48], fail)
+            self.assertEqual(traces[0], traces[1])
+            self.assertEqual(traces[0], traces[2])
+
     def test_chunked_batches_preserve_the_stream_and_cached_gaussian(self):
         summaries, states = [], []
         for rng in (Random(19), PythonRandom(19)):

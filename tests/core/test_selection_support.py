@@ -70,6 +70,28 @@ class SelectionSupportTests(unittest.TestCase):
             self.assertEqual(len(self.seen), calls+1)
             self.assertEqual(draw['weight_scientific'], (.5, 1))
 
+    def test_no_history_cancelling_faults_and_dependent_selection(self):
+        # Unknown m0 makes either flag individually possible. The flags
+        # require the same m0 precisely when the three flips cancel.
+        for first, second, report in product(range(2), repeat=3):
+            text = (f'H 0\nM 0\nX_ERROR({first}) 1\nX_ERROR({second}) 1\nM({report}) 1\n'
+                    'DETECTOR rec[-2]\nDETECTOR rec[-2] rec[-1]\nPOSTSELECT det[0] det[1]')
+            plan = self.compile(text)
+            result = run(plan, shots=7, seed=23)
+            passes = 1 ^ first ^ second ^ report
+            self.assertEqual(result['completed'], 7)
+            self.assertEqual(result['weights']['mean'], 1)
+            self.assertEqual(result['estimates']['acceptance'], passes/2)
+            self.assertEqual(result['resources']['queries'], 14*passes)
+            self.assertEqual(plan.sample(Random(23))['acceptance'], passes/2)
+
+    def test_no_history_phase_cancellation_still_requires_evaluation(self):
+        plan = self.compile('H 0\nT 0\nT_DAG 0\nMX 0\nDETECTOR rec[-1]\nPOSTSELECT !det[0]')
+        result = run(plan, shots=4, seed=9)
+        self.assertEqual(result['resources']['queries'], 4)
+        self.assertEqual(result['estimates']['acceptance'], 0)
+        self.assertEqual(result['estimates']['error'], 0)
+
     def test_rejected_prefix_uses_its_unselected_mass(self):
         # The first MX has probabilities (2 +/- sqrt(2))/4 and proposal 1/2.
         # A second independent MX must contribute no factor on a stopped draw.

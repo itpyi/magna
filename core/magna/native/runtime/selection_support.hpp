@@ -56,10 +56,10 @@ struct SelectionChecks {
             ends.back() = rows.size();
         }
     }
-    bool excludes(const Frame& frame, size_t cut) const {
+    bool excludes(const Frame& frame, size_t cut, std::optional<size_t> offset = {}) const {
         if(cut >= ends.size()) return false;
         for(size_t j = cut ? ends[cut - 1] : 0; j < ends[cut]; j++)
-            if(rows[j].parity_and(frame.x) != expected.bit(j)) return true;
+            if((offset ? frame.x.bit(*offset + j) : rows[j].parity_and(frame.x)) != expected.bit(j)) return true;
         return false;
     }
 };

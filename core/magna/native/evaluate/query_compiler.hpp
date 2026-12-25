@@ -120,6 +120,27 @@ struct TracePreparation {
 struct ReferenceTransform {
     std::vector<int> exponents;
 };
+// Slices of a joint assignment, in the original network's row and slot order.
+// A frame query and a projected query share the same nonlinear phase algebra.
+struct QueryOffsets {
+    size_t events = 0, keep = 0, sign = 0, reversal = 0, phase = 0;
+};
+struct QueryInput {
+    const Frame& frame;
+    const QueryOffsets* offsets;
+    QueryInput(const Frame& frame, const QueryOffsets* offsets = nullptr) : frame(frame), offsets(offsets) {}
+    int sign(const BoundarySpec& b) const {
+        return offsets ? frame.x.bit(offsets->sign) : b.x.parity_and(frame.z) ^ b.z.parity_and(frame.x);
+    }
+    int kept(const BoundarySpec& b, size_t j) const {
+        return offsets ? frame.x.bit(offsets->keep + j) : b.keep[j].parity_and(frame.x);
+    }
+    int exponent(size_t physical, size_t j, int value) const {
+        bool reverse = frame.x.bit((offsets ? offsets->reversal : physical) + j);
+        bool phase = offsets ? frame.x.bit(offsets->phase + j) : frame.z.bit(physical + j);
+        return mod8((reverse ? -value : value) + 4 * phase);
+    }
+};
 struct CompiledNetwork {
     BoundarySpec boundary;
     size_t input_dimension = 0, physical = 0, phase_dimension = 0;
@@ -147,12 +168,14 @@ struct CompiledNetwork {
     std::string joint_limit, inherited_limit;
 
     // Event RHS of the actual outcomes and frame, relative to the reference outcomes.
-    Bits event_rhs(const Frame& frame, const std::vector<int>& outcomes) const {
+    Bits event_rhs(QueryInput input, const std::vector<int>& outcomes) const {
         Bits rhs;
         rhs.w.assign((outcomes.size() + 63) / 64, 0);
         for(size_t j = 0; j < outcomes.size(); j++) {
             int bit = outcomes[j] ^ reference_outcomes[j];
-            for(auto k = event_frame.begin(j); k != event_frame.end(j); k++) bit ^= frame.x.bit(*k);
+            if(input.offsets) bit ^= input.frame.x.bit(input.offsets->events + j);
+            else
+                for(auto k = event_frame.begin(j); k != event_frame.end(j); k++) bit ^= input.frame.x.bit(*k);
             rhs.w[j / 64] |= uint64_t(bit != 0) << (j % 64);
         }
         rhs.trim();
@@ -165,7 +188,7 @@ struct CompiledNetwork {
             throw std::length_error("resource term bound capacity");
         return count * count;
     }
-    TraceReduction reduce(const Frame& frame, const std::vector<int>& exponents, const std::vector<int>& outcomes,
+    TraceReduction reduce(QueryInput input, const std::vector<int>& exponents, const std::vector<int>& outcomes,
             Workspace& ws, std::vector<ResourceCertificate>* prepare_algebra = nullptr, bool reference_only = false,
             bool absorb = true, const ReferenceTransform* common = nullptr) const {
         TraceReduction reduced;
@@ -195,7 +218,7 @@ struct CompiledNetwork {
         auto& gamma = reduced.pairing;
         gamma = restricted;
         auto& t = gamma.clifford;
-        auto rhs = event_rhs(frame, outcomes);
+        auto rhs = event_rhs(input, outcomes);
         d.event_rank = event_support->factor.pivots.size();
         d.support_bits = event_support->factor.kernel.size();
         if(!event_support->consistent(rhs)) {
@@ -206,14 +229,14 @@ struct CompiledNetwork {
         auto shift = event_support->solve(rhs);
         for(size_t j = 0; j < t.n; j++) t.linear[j] = mod4(t.linear[j] + 2 * maps->event_polar[j].parity_and(shift));
         t.constant = mod8(t.constant + 2 * qvalue(shift, traced.clifford.linear, traced.clifford.upper) +
-                4 * (boundary.x.parity_and(frame.z) ^ boundary.z.parity_and(frame.x)));
+                4 * input.sign(boundary));
         auto offset = [&](PhaseTerms& rows, const PhaseTerms& original) {
             for(size_t j = 0; j < rows.size(); j++) rows[j].second ^= original[j].first.parity_and(shift);
         };
         offset(t.boundary, traced.clifford.boundary);
         offset(gamma.bra, traced.bra);
         offset(gamma.ket, traced.ket);
-        for(size_t j = 0; j < t.boundary.size(); j++) t.boundary[j].second ^= boundary.keep[j].parity_and(frame.x);
+        for(size_t j = 0; j < t.boundary.size(); j++) t.boundary[j].second ^= input.kept(boundary, j);
         d.support_seconds = elapsed();
         auto& source = reduced.source;
         source = fixed_source;
@@ -226,7 +249,7 @@ struct CompiledNetwork {
             int reference = reference_exponents[j];
             int actual = common && j < common->exponents.size()
                     ? common->exponents[j]
-                    : mod8((frame.x.bit(physical + j) ? -exponents[j] : exponents[j]) + 4 * frame.z.bit(physical + j));
+                    : input.exponent(physical, j, exponents[j]);
             int delta = mod8((actual - reference) * (magic[j].second ? -1 : 1));
             if(delta) source_increments.push_back({magic[j].first, delta});
             auto update = [&](const std::vector<Bits>& original, const std::vector<int>& offsets, int sign) {
@@ -293,7 +316,7 @@ struct CompiledNetwork {
         if(stable_pairing) return &*stable_pairing;
         return joint_fixed_domain && joint ? &*joint : nullptr;
     }
-    BoundaryResult evaluate_fixed(const ResourceCertificate& certificate, const Frame& frame,
+    BoundaryResult evaluate_fixed(const ResourceCertificate& certificate, QueryInput input,
             const std::vector<int>& exponents, const std::vector<int>& outcomes, Workspace& ws,
             const PhaseLimits& limits, const ReferenceTransform* common) const {
         BoundaryResult result;
@@ -309,7 +332,7 @@ struct CompiledNetwork {
         diagnostics.event_rows = boundary.events.size();
         diagnostics.phase_axes = phase_dimension;
         tensor = restricted.clifford;
-        auto rhs = event_rhs(frame, outcomes);
+        auto rhs = event_rhs(input, outcomes);
         if(!event_support->consistent(rhs)) {
             tensor.zero = true;
             return result;
@@ -321,15 +344,15 @@ struct CompiledNetwork {
             q.linear[j] = mod4(q.linear[j] + 2 * maps->event_polar[j].parity_and(shift));
         tensor.constant = mod8(tensor.constant + phase_constant +
                 2 * qvalue(shift, traced.clifford.linear, traced.clifford.upper) +
-                4 * (boundary.x.parity_and(frame.z) ^ boundary.z.parity_and(frame.x)));
+                4 * input.sign(boundary));
         for(size_t j = 0; j < tensor.boundary.size(); j++)
             tensor.boundary[j].second ^=
-                    traced.clifford.boundary[j].first.parity_and(shift) ^ boundary.keep[j].parity_and(frame.x);
+                    traced.clifford.boundary[j].first.parity_and(shift) ^ input.kept(boundary, j);
         PhaseTerms increments;
         for(size_t j = 0; j < magic.size(); j++) {
             int actual = common && j < common->exponents.size()
                     ? common->exponents[j]
-                    : mod8((frame.x.bit(physical + j) ? -exponents[j] : exponents[j]) + 4 * frame.z.bit(physical + j));
+                    : input.exponent(physical, j, exponents[j]);
             auto coefficient = [&](int before, const Bits& row, int sign) {
                 int after = before ^ row.parity_and(shift);
                 tensor.constant = mod8(tensor.constant + sign * (actual * after - reference_exponents[j] * before));
@@ -350,14 +373,14 @@ struct CompiledNetwork {
         diagnostics.expanded_entries = resource_entries(result.resource).size();
         return result;
     }
-    BoundaryResult evaluate(const Frame& frame, const std::vector<int>& exponents, const std::vector<int>& outcomes,
+    BoundaryResult evaluate(QueryInput input, const std::vector<int>& exponents, const std::vector<int>& outcomes,
             bool affine_only, Workspace& ws, const PhaseLimits& limits, const PhaseDatabase* database,
             bool reference_only = false, const ReferenceTransform* common = nullptr) const {
         if(reference_only && !affine_only)
             if(auto certificate = fixed_certificate())
-                return evaluate_fixed(*certificate, frame, exponents, outcomes, ws, limits, common);
+                return evaluate_fixed(*certificate, input, exponents, outcomes, ws, limits, common);
 
-        return expand_trace_query(reduce(frame, exponents, outcomes, ws, nullptr, reference_only, true, common),
+        return expand_trace_query(reduce(input, exponents, outcomes, ws, nullptr, reference_only, true, common),
                 affine_only, ws, limits, database, joint ? &*joint : nullptr, inherited ? &*inherited : nullptr,
                 reference_only);
     }

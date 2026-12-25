@@ -3,7 +3,7 @@
 #include "file_plans.hpp"
 #include "affine_proposal.hpp"
 #include "observation.hpp"
-#include "selection_support.hpp"
+#include "query_projection.hpp"
 #include "sampling.hpp"
 #include "marginal.hpp"
 #include <atomic>
@@ -75,6 +75,7 @@ struct FrameTable {
     };
     struct Entry {
         Frame protocol;
+        bool projected;
         std::optional<Value> complete;
         std::vector<std::pair<Frame, Value>> targets;
         Value* find(const Frame& target) {
@@ -132,15 +133,16 @@ struct FrameTable {
         }
         return n;
     }
-    Entry* find(const Frame& protocol) {
+    Entry* find(const Frame& protocol, bool projected = false) {
         auto found = entries.find(hash(protocol));
         if(found != entries.end())
             for(auto& entry : found->second)
-                if(same(entry.protocol, protocol)) return &entry;
+                if(entry.projected == projected && same(entry.protocol, protocol)) return &entry;
         return nullptr;
     }
     // Records masses for a protocol frame, either complete or for one target frame, within the budget.
-    Value* add(Entry* entry, const Frame& protocol, const std::optional<Frame>& target, const HistoryMasses& masses) {
+    Value* add(Entry* entry, const Frame& protocol, const std::optional<Frame>& target, const HistoryMasses& masses,
+            bool projected = false) {
         if(bytes >= budget) return nullptr;
         auto size = value_bytes(masses) + (target ? frame_bytes(*target) : 0) +
                 (entry ? 0 : sizeof(Entry) + frame_bytes(protocol) + 64);
@@ -148,7 +150,7 @@ struct FrameTable {
         bytes += size;
         if(!entry) {
             auto& bucket = entries[hash(protocol)];
-            bucket.push_back({compact(protocol), {}, {}});
+            bucket.push_back({compact(protocol), projected, {}, {}});
             entry = &bucket.back();
         }
         if(!target) return &entry->complete.emplace(Value{masses});
@@ -207,6 +209,7 @@ struct CompiledExperiment {
     std::unique_ptr<SamplingNetworkPlan> history;
     bool proposal = false;
     SelectionChecks selection_checks;
+    std::unique_ptr<QueryProjection> projection;
     // Terminal cap rows in the sampling parent's certified label basis.
     std::map<std::string, std::vector<Bits>> completed_caps;
     // Fixed causal observation schedule; draws supply only reported values.
@@ -239,6 +242,9 @@ struct CompiledExperiment {
         out.proposal = history ? history->payload_bytes() : 0;
         out.proposal += NetworkPayload::rows(selection_checks.rows) + NetworkPayload::bits(selection_checks.expected) +
                 selection_checks.ends.size() * sizeof(size_t);
+        if(projection)
+            out.proposal += NetworkPayload::lists(projection->actions) + NetworkPayload::lists(projection->decisions) +
+                    NetworkPayload::bits(projection->constant) + projection->sites.size() * sizeof(QueryProjection::Site);
         for(const auto& [purpose, rows] : completed_caps) out.proposal += NetworkPayload::rows(rows);
         auto continuation_bytes = [](const auto& map) {
             size_t bytes = 24;
@@ -412,11 +418,11 @@ private:
     }
     void evaluate_fidelity(HistoryMasses& result, FileBoundary& target, const Frame& frame, const NamedRows& known,
             const std::vector<int>& outcomes, const Bits& sector, const std::vector<Bits>* numerical,
-            SamplingNetworkSession* session) {
+            SamplingNetworkSession* session, const QueryOffsets* offsets = nullptr) {
         result.target_normalization = target_normalization;
-        auto rows = session ? ReferenceRows{} : history_coordinates(target, "fidelity", known, numerical);
+        auto rows = session || offsets ? ReferenceRows{} : history_coordinates(target, "fidelity", known, numerical);
         result.target_success =
-                (session ? completed_total(target, "fidelity", frame, *session)
+                (session || offsets ? completed_total(target, "fidelity", frame, session, offsets)
                          : reference_total_coordinates(target, "fidelity", frame, rows, outcomes, sector)) *
                 Scalar(1, int64_t(source.target->traced.size()));
         result.error = result.acceptance * target_normalization + *result.target_success * Scalar(-1);
@@ -544,23 +550,26 @@ public:
         return boundary_sum(result.terms, {}, {}, workspace);
     }
     Scalar completed_total(
-            FileBoundary& engine, const std::string& purpose, const Frame& frame, SamplingNetworkSession& session) {
+            FileBoundary& engine, const std::string& purpose, const Frame& frame, SamplingNetworkSession* session,
+            const QueryOffsets* offsets) {
         context.check(limits);
         context.queries++;
         auto tick = std::chrono::steady_clock::now();
         Workspace ws;
         const auto& parent = *engine.reference_networks.at(purpose);
-        context.completed_history_reuses++;
+        if(session) context.completed_history_reuses++;
         Scalar total;
-        if(!session.zero && !session.committed.boundary.zero) {
+        if(!session || (!session->zero && !session->committed.boundary.zero)) {
             auto caps = parent.selection;
-            for(const auto& recipe : observation.caps.at(purpose)) {
-                if(!recipe) throw std::invalid_argument("terminal reference requires the complete causal history");
-                caps.push_back(session.committed.value(*recipe));
-            }
-            auto result = parent.reference->evaluate(frame, engine.plan->compiled.plan.magic, caps, false, ws,
+            if(session)
+                for(const auto& recipe : observation.caps.at(purpose)) {
+                    if(!recipe) throw std::invalid_argument("terminal reference requires the complete causal history");
+                    caps.push_back(session->committed.value(*recipe));
+                }
+            auto result = parent.reference->evaluate({frame, offsets}, engine.plan->compiled.plan.magic, caps, false, ws,
                     engine.plan->limits, &engine.plan->database, true,
-                    purpose != "fidelity" || engine.plan->compiled.plan.continuation ? &session.common : nullptr);
+                    session && (purpose != "fidelity" || engine.plan->compiled.plan.continuation)
+                            ? &session->common : nullptr);
             total = boundary_sum(result.terms, {}, {}, ws);
             context.reference_network_resource_constructions += result.diagnostics.resource_constructions;
             context.reference_network_coordinate_constructions += result.diagnostics.phase_coordinate_constructions;
@@ -578,6 +587,7 @@ public:
             history.reset();
             observation = {};
             selection_checks = {};
+            projection.reset();
             proposal = false;
             plans.clear();
             resources.clear();
@@ -597,20 +607,21 @@ public:
     }
     BoundaryResult query(const FileBoundary& engine, const Assignment& assignment, const NamedRows& keep,
             const NamedRows& events, const std::vector<int>& outcomes, const Bits& x = {}, const Bits& z = {},
-            const Frame* frame = nullptr) {
+            const Frame* frame = nullptr, const QueryOffsets* offsets = nullptr) {
         context.check(limits);
         context.queries++;
         auto tick = std::chrono::steady_clock::now();
         Workspace ws;
         auto result = engine.plan->query(
-                assignment, engine.rows(keep), engine.rows(events), outcomes, x, z, false, ws, true, frame);
+                assignment, engine.rows(keep), engine.rows(events), outcomes, x, z, false, ws, true, frame, offsets);
         auto elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - tick).count();
         context.kernel_seconds += elapsed;
         return result;
     }
     Scalar total(const FileBoundary& engine, const Assignment& assignment, const NamedRows& events,
-            const std::vector<int>& outcomes, const Bits& x = {}, const Bits& z = {}, const Frame* frame = nullptr) {
-        auto result = query(engine, assignment, {}, events, outcomes, x, z, frame);
+            const std::vector<int>& outcomes, const Bits& x = {}, const Bits& z = {}, const Frame* frame = nullptr,
+            const QueryOffsets* offsets = nullptr) {
+        auto result = query(engine, assignment, {}, events, outcomes, x, z, frame, offsets);
         Workspace ws;
         return boundary_sum(result.terms, {}, {}, ws);
     }
@@ -656,7 +667,8 @@ public:
             const Bits& sector = {}, SamplingNetworkSession* session = nullptr,
             const std::vector<Bits>* numerical = nullptr, const ReferenceRows* sampling_rows = nullptr,
             const Frame* supplied_frame = nullptr, std::optional<Frame>* cached_target = nullptr,
-            const Scalar* sampled_mass = nullptr, bool need_history = true) {
+            const Scalar* sampled_mass = nullptr, bool need_history = true,
+            const QueryProjection* projected = nullptr) {
         auto engine = plans.get(source.stage("recovery"));
         Frame local;
         if(!supplied_frame) {
@@ -689,10 +701,13 @@ public:
             session->committed.synchronize(frame);
             session->update_common(frame);
         }
-        auto accepted_rows = !session ? history_coordinates(*engine, "acceptance", known, numerical) : ReferenceRows{};
-        result.acceptance = session
-                ? completed_total(*engine, "acceptance", frame, *session)
-                : reference_total_coordinates(*engine, "acceptance", frame, accepted_rows, outcomes, sector);
+        if(session || projected)
+            result.acceptance = completed_total(*engine, "acceptance", frame, session,
+                    projected ? &projected->acceptance : nullptr);
+        else {
+            auto rows = history_coordinates(*engine, "acceptance", known, numerical);
+            result.acceptance = reference_total_coordinates(*engine, "acceptance", frame, rows, outcomes, sector);
+        }
         if(result.acceptance.zero()) {
             zero_outputs(result);
             return result;
@@ -703,12 +718,17 @@ public:
             auto rhs = outcomes;
             rhs.insert(rhs.end(), task.outcomes.begin(), task.outcomes.end());
             for(const auto& [x, z] : task.boundaries.observables)
-                result.moments.push_back(total(*engine, {}, events, rhs, x, z, &frame));
+                result.moments.push_back(total(*engine, {}, events, rhs, x, z, &frame,
+                        projected ? &projected->moments[result.moments.size()] : nullptr));
         }
         if(source.target) {
             // A cache lookup may already have derived the target frame. On a miss, keep the frame
             // used for fidelity so insertion needs no plan lookup after the last allowed query.
             auto target = plans.get("target");
+            if(projected) {
+                evaluate_fidelity(result, *target, frame, known, outcomes, sector, numerical, session, &projected->fidelity);
+                return result;
+            }
             std::optional<Frame> local_target;
             auto& assignment = cached_target ? *cached_target : local_target;
             if(!assignment) assignment = target_frame(*target, frame, noise, values, recovery_values);
@@ -720,9 +740,12 @@ public:
     // and shares the contribution of a draw with unit weight. A rejected draw never derives its target frame,
     // as in evaluate().
     void evaluate_frames(HistoryResult& result, const DecisionValues& values, const DecisionValues& recovery_values,
-            const Frame& frame, const Scalar& sampled_mass, bool pending_weight) {
+            const Frame& frame, const Scalar& sampled_mass, bool pending_weight,
+            const QueryProjection* projected) {
         const auto& noise = result.noise;
-        auto* entry = frames.find(frame);
+        // The joint key already includes the target. Never match a projected
+        // bit string against a physical frame from an individual sample().
+        auto* entry = frames.find(frame, projected != nullptr);
         std::optional<Frame> target;
         FrameTable::Value* value = nullptr;
         if(entry) {
@@ -741,8 +764,8 @@ public:
         } else {
             auto before = context.queries;
             result.masses = evaluate(noise, values, recovery_values, {}, {}, {}, nullptr, &observation.rows,
-                    &observation.coordinates, &frame, &target, &sampled_mass);
-            value = frames.add(entry, frame, target, result.masses);
+                    &observation.coordinates, &frame, &target, &sampled_mass, true, projected);
+            value = frames.add(entry, frame, target, result.masses, projected != nullptr);
             if(value) value->queries = context.queries - before;
         }
         // A deferred likelihood is still unknown, even on a frame hit.
@@ -765,6 +788,7 @@ private:
         const ExecutionHooks& hooks;
         bool supplied;
         const SelectionChecks* checks = nullptr;
+        const QueryProjection* projected = nullptr;
         bool rejected = false;
         HistoryResult result;
         NoiseActions candidates;
@@ -781,6 +805,10 @@ private:
         CausalSample(CompiledExperiment& run, const ExecutionHooks& hooks, bool supplied)
             : run(run), hooks(hooks), supplied(supplied) {}
 
+        bool excluded(size_t cut) const {
+            return checks && checks->excludes(protocol_assignment.frame, cut,
+                    projected ? std::optional<size_t>(projected->checks) : std::nullopt);
+        }
         void initialize() {
             // Supplied draws are candidates, as in exact categorical enumeration.
             // Future guarded candidates are absent until their reported guard is known.
@@ -793,12 +821,14 @@ private:
                     }
                 }
             engine = run.plans.get(run.source.stage("recovery"));
-            protocol_assignment.apply(engine->feedback_constant);
-            protocol_assignment.append(engine->plan->compiled.plan,
-                    engine->pack(run.source.original_faults(result.noise), result.noise.flips).faults);
-            engine->transport_noise(run.noise.actions, result.noise.drawn, protocol_assignment.frame);
+            if(!projected) {
+                protocol_assignment.apply(engine->feedback_constant);
+                protocol_assignment.append(engine->plan->compiled.plan,
+                        engine->pack(run.source.original_faults(result.noise), result.noise.flips).faults);
+                engine->transport_noise(run.noise.actions, result.noise.drawn, protocol_assignment.frame);
+            }
             if(run.proposal) result.proposal_denominator = Integer(1);
-            if(checks && checks->excludes(protocol_assignment.frame, 0)) {
+            if(excluded(0)) {
                 if(!run.sector_support.columns.empty()) hooks.seed();
                 reject(0);
                 return;
@@ -840,7 +870,9 @@ private:
         void prepare_session() {
             if(run.history) {
                 auto tick = std::chrono::steady_clock::now();
-                session.emplace(*run.history, *engine->plan, sector, run.observation.layout.get());
+                session.emplace(*run.history, *engine->plan, sector,
+                        projected ? &*projected->layout : run.observation.layout.get());
+                if(projected) session->offsets = &projected->sampling;
                 observed.reserve(run.observation.rows.size());
                 reduced.reserve(run.observation.rows.size());
                 run.context.support_seconds +=
@@ -855,7 +887,9 @@ private:
             if(pending) {
                 const auto& frame = protocol_assignment.frame;
                 session->committed.synchronize(frame);
-                if(request.affine) word = affine_word(request, sector, frame);
+                if(request.affine)
+                    word = projected ? affine_word(request, session->committed.actual_closed, {})
+                                     : affine_word(request, sector, frame);
                 else if(run.proposal) {
                     run.context.check(run.limits);
                     auto tick = std::chrono::steady_clock::now();
@@ -956,7 +990,7 @@ private:
                     apply_conditional_noise(call);
                 } else {
                     size_t j = request.index;
-                    if(checks && j && checks->excludes(protocol_assignment.frame, j)) {
+                    if(j && excluded(j)) {
                         reject(j);
                         return;
                     }
@@ -971,6 +1005,10 @@ private:
                         auto index = call.outputs[k];
                         state[metadata.decision_order.at(index)] = out[k];
                         if(out[k]) {
+                            if(projected) {
+                                projected->feedback(protocol_assignment.frame.x, index);
+                                continue;
+                            }
                             bool protocol = stage == "protocol";
                             protocol_assignment.apply(
                                     (protocol ? engine->protocol_frames : engine->recovery_frames).at(index));
@@ -995,8 +1033,9 @@ private:
                 result.masses = run.evaluate(result.noise, values, recovery_values, {}, observed, sector,
                         session ? &*session : nullptr, &schedule.rows, &schedule.coordinates,
                         &protocol_assignment.frame, nullptr, run.proposal ? nullptr : &sampled_mass,
-                        diagnostics || !run.proposal);
-            else run.evaluate_frames(result, values, recovery_values, protocol_assignment.frame, sampled_mass, pending_weight);
+                        diagnostics || !run.proposal, projected);
+            else run.evaluate_frames(result, values, recovery_values, protocol_assignment.frame, sampled_mass,
+                    pending_weight, projected);
             if(session) {
                 run.context.support_geometry_updates += session->geometry_updates;
                 run.context.support_geometry_reuses += session->geometry_reuses;
@@ -1018,15 +1057,47 @@ public:
         draw_state.initialize();
         return draw_state.finish(true, false);
     }
+    // Build only for aggregate CPU sampling. A single draw, enumeration
+    // and accelerator preparation do not need this action table.
+    void prepare_projection() {
+        if(!complete) prepare();
+        if(projection || (history && !proposal) || !source.guarded_ids.empty() || source.recovery ||
+                !task.boundaries.sample_records.empty() || (!noise.actions.size() && (history || task.outcomes.empty())))
+            return;
+        auto tick = std::chrono::steady_clock::now();
+        auto engine = plans.prepared.at("protocol");
+        if(!history && !task.outcomes.empty())
+            selection_checks = SelectionChecks(*engine->reference_networks.at("acceptance"), *engine, source.controls);
+        auto target = source.target ? plans.prepared.at("target").get() : nullptr;
+        projection = std::make_unique<QueryProjection>(*engine, target, noise, task.boundaries,
+                observation, selection_checks);
+        context.compile_seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - tick).count();
+    }
     // Aggregate-only draw. The likelihood of a zero row and the unselected
     // mass under an affine proposal are never exposed to single-draw callers.
-    HistoryResult sample_batch(const ExecutionHooks& hooks, bool diagnostics) {
-        if(!complete) prepare();
+    HistoryResult sample_batch(const ExecutionHooks& hooks, bool diagnostics, ProjectedNoise* ready = nullptr) {
+        if(!ready) prepare_projection();
         CausalSample draw_state(*this, hooks, false);
+        draw_state.projected = projection.get();
         NoiseCounts counts;
         if(!selection_checks.rows.empty()) draw_state.checks = &selection_checks;
         const bool pending = !diagnostics && !noise.factor_powers.empty();
-        draw_state.result.noise = draw(hooks, pending ? &counts : nullptr);
+        if(projection) {
+            // A zero support prefix can consume fewer seeds than the schedule
+            // predicts. Only the live stream may select a draw.
+            ProjectedNoise local;
+            if(noise.categories.empty()) draw_state.protocol_assignment.frame.x = projection->constant;
+            else {
+                auto seed = hooks.seed();
+                if(!ready || ready->seed != seed) {
+                    projection->draw(noise, seed, local);
+                    ready = &local;
+                }
+                draw_state.protocol_assignment.frame.x = std::move(ready->bits);
+                if(pending) counts = std::move(ready->counts);
+                else ready->counts.complete(noise, draw_state.result.noise);
+            }
+        } else draw_state.result.noise = draw(hooks, pending ? &counts : nullptr);
         draw_state.initialize();
         auto result = draw_state.finish(diagnostics, pending);
         if(pending && !result.masses.acceptance.zero()) counts.complete(noise, result.noise);

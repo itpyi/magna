@@ -55,9 +55,35 @@ Exact enumeration runs the same steps for every low-weight fault pattern and eve
 history it can reach, and sums the masses instead of averaging them.
 Both keep draws with zero acceptance, and both use the same target overlap.
 
+## Projecting faults onto queries
+
+On the CPU, the first eligible `run` on a compiled circuit builds a sparse table.
+The table gives the changes each physical noise action or readout flip makes to the inputs of the prepared queries.
+For a one- or two-qubit Pauli channel it stores just the X and Z changes on each wire.
+For example, the 15 alternatives of a two-qubit channel share four columns.
+An explicit correlated channel keeps one column per alternative.
+The table also holds the fixed offset and a column for each feedback bit.
+For example, an X fault just before a T gate and one just after it can agree on the output Pauli
+but disagree on the sign of the rotation. The table keeps that sign and the phase correction separately.
+It also records event and open boundary shifts, observable signs and the target network's own transport.
+When the target continues the protocol, preparation maps the target parities back through the shared endpoints once.
+
+The sampler draws the original mutually exclusive alternatives and combines their columns by XOR.
+Even a column with no set bits contributes its original likelihood factor.
+The sector and the reports observed so far stay separate from these changes.
+Each decoder sees its declared inputs, and only its returned decisions update the assignment for later queries.
+The networks still evaluate the phase and the exact masses.
+Without sampled histories, equal joint assignments can share the cached masses, including the target overlap.
+
+This table is used for noisy tasks without sampled histories and for noisy `affine_support` tasks with decoders.
+Guarded channels, requested records, terminal recovery and sampled histories with `exact_marginal`
+use the original frame transport, as do individual `sample` calls, enumeration and CUDA.
+Building the table costs time and memory, so a short run can take longer.
+
 ## Stopping a draw early
 
-On the CPU, `run` can end a draw before every decoder has run.
+On the CPU, `run` can end a draw before any network evaluation, even on tasks without decoders.
+It can also end a draw between decoder calls.
 [Skipped decoder calls](../sampling.md#skipped-decoder-calls) lists the tasks this applies to.
 
 The check changes nothing in the reference networks.
@@ -72,6 +98,8 @@ Preparation derives the check from the acceptance network it has already built:
 3. What remains are parity conditions on the faults, reported flips and decisions made so far.
    Each condition is assigned to the first point in the draw where it no longer involves an unknown.
 
+These checks are linear combinations of the acceptance event shifts.
+Two checks with the same fault dependence can still have different expected values or become available at different times.
 During a draw the sampler tests the conditions that have become available, first after drawing the faults
 and then before each later decoder call.
 If one fails, no measurement history or later decision can satisfy postselection, and the draw ends with zero accepted mass.

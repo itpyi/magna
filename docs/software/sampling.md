@@ -110,6 +110,12 @@ contributes zero weight and stays in the averages.
 
 ### Skipped decoder calls
 
+For tasks without sampled measurement histories, CPU `run` can also rule out postselection
+before evaluating the acceptance network, provided there is no terminal recovery.
+The draw counts toward `shots` with zero accepted and error mass, and keeps its noise weight for diagnostics.
+This can reduce the query count and allow more draws to finish under `max_queries`.
+See [projecting faults onto queries](architecture/compiler.md#projecting-faults-onto-queries).
+
 Faults, reported flips and earlier decisions can contradict a `POSTSELECT` condition
 whatever the remaining decoders return.
 With `affine_support`, `run` on the CPU checks for this before each decoder call.

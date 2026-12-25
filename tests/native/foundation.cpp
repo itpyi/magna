@@ -1267,6 +1267,78 @@ int main() {
         require(draw.decoder_calls == 1 && draw.sampled_parities == 1, "native repeated parity reuse");
     }
     require(callbacks == 12 && seeds == 24, "native caller RNG and decoder counts");
+    {
+        // Compare every exact mass with the ordinary transport, including on
+        // cache hits. Replaying from the same seed also checks branch consumption.
+        auto replay = [&](const std::string& text, bool feedback) {
+            auto circuit = parse_circuit(text, "projection", {"echo"}, 100);
+            HistoryTask task;
+            task.boundaries.has_target = true;
+            task.boundaries.observables = {{Bits(1), {}}, {{}, Bits(1)}, {Bits(1), Bits(1)}};
+            if(!feedback) {
+                task.boundaries.selection = {{"m0"}, {"m1"}};
+                task.outcomes = {0, 0};
+            }
+            auto law = std::make_shared<const FileNoisePlan>(prepare_file_noise(circuit, Rational(Integer(2))));
+            IdealTarget target(parse_circuit("H 0\nT 0\n", "target", {}, 100), 1);
+            CompiledExperiment run(FileSource(circuit, {0}, {}, target), task, law, {}, {});
+            run.prepare();
+            if(!feedback) {
+                // Compile the target afresh, without the protocol prefix. Its
+                // rotation coordinates and fault images now belong to it alone.
+                FileProgram program(circuit, {0}, run.source.feedback, nullptr, nullptr, &target, "target");
+                auto independent = std::make_shared<FileBoundary>(program, run.limits, run.database);
+                run.prepare_reference_network(*independent, "fidelity");
+                independent->prepare_noise_images(law->actions);
+                independent->plan->finish_preparation();
+                require(!independent->plan->compiled.plan.continuation, "independent target transport");
+                run.plans.prepared["target"] = independent;
+            }
+            std::set<int64_t> choices;
+            std::vector<std::vector<int>> inputs;
+            ExecutionHooks replay_hooks;
+            replay_hooks.controller = [&](const std::string&, size_t, const std::vector<int>& bits, size_t count) {
+                inputs.push_back(bits);
+                require(count == 1, "one feedback bit");
+                return std::vector<int>{int(std::count(bits.begin(), bits.end(), 1) % 2)};
+            };
+            for(uint64_t seed = 0; seed < 256; seed++) {
+                uint64_t next = seed;
+                replay_hooks.seed = [&]() { return next++; };
+                inputs.clear();
+                auto reference = run.sample(replay_hooks);
+                choices.insert(reference.noise.drawn.begin(), reference.noise.drawn.end());
+                auto reports = inputs;
+                auto end = next;
+                inputs.clear();
+                next = seed;
+                auto projected = run.sample_batch(replay_hooks, true);
+                require(run.projection && end == next && reports == inputs, "projected causal replay");
+                require(reference.noise.weight.n == projected.noise.weight.n &&
+                                reference.noise.weight.d == projected.noise.weight.d &&
+                                reference.proposal_denominator == projected.proposal_denominator,
+                        "per-draw physical and proposal weights");
+                auto a = reference.masses.exact_row(), b = projected.masses.exact_row();
+                a.push_back(reference.masses.target_success);
+                b.push_back(projected.masses.target_success);
+                require(a.size() == b.size(), "same projected output width");
+                for(size_t j = 0; j < a.size(); j++)
+                    require(a[j] && b[j] && a[j]->c == b[j]->c && a[j]->power == b[j]->power,
+                            "projected draw agrees with the exact physical query");
+            }
+            require(choices.size() == law->actions.size(), "replay reaches every categorical alternative");
+            // The first example has four single actions and a two-qubit
+            // channel. The second mixes explicit and template categories.
+            require(run.projection->actions.size() == 8, "one column per generator or explicit action");
+        };
+        replay("H 0\nX_ERROR(1/5) 0\nT 0\nX_ERROR(1/5) 0\nH 0\nT 0\n"
+               "DEPOLARIZE2(1/3) 0 1\nM(1/5) 1\nH 2\nM 2\nZ_ERROR(1/7) 3\n", false);
+        replay("H 0 1 2\nT 2\nM(1/6) 1\nDETECTOR rec[-1]\nCONTROL[echo] det[0] -> ctrl[0]\n"
+               "CX ctrl[0] 2\nT 2\nCORRELATED_ERROR(1/7) X0 Z2\nELSE_CORRELATED_ERROR(1/6) Y0\n"
+               "ELSE_CORRELATED_ERROR(1/9) Z0\nY_ERROR(1/7) 2\nDEPOLARIZE1(1/5) 0\n"
+               "MX(1/5) 2\nDETECTOR rec[-1]\nCONTROL[echo] ctrl[0] det[0] det[1] -> ctrl[1]\n"
+               "CZ ctrl[1] 0\nT 0\n", true);
+    }
     auto enum_task = runtime_task;
     enum_task.boundaries.sample_records.clear();
     auto enum_run = std::make_shared<CompiledExperiment>(FileSource(runtime_file, {1}, {}, zero_target), enum_task,

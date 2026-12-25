@@ -17,6 +17,8 @@ Notable changes to magna, newest first.
 
 ### Changed
 
+- CPU sampling can run faster on noisy circuits, especially when postselection rules out many draws
+  before any measurement history is needed.
 - On the CPU, `run` can skip the remaining decoder calls when a draw already contradicts postselection.
   Tasks that reject many draws can run faster. The prepared networks and their resource report are unchanged.
   Seeded results of tasks with decoder calls and postselection can differ from earlier versions.

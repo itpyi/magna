@@ -225,13 +225,14 @@ struct HistoryRecipe {
 struct ReferenceHistoryLayout {
     static constexpr size_t absent = std::numeric_limits<size_t>::max();
     size_t closed = 0;
+    bool projected = false;
     IndexLists closed_bits, slots;
     std::vector<size_t> open_slots, pivots;
     std::vector<Bits> events;
     std::vector<std::vector<size_t>> closed_incidence, physical_incidence;
-    explicit ReferenceHistoryLayout(const ReferenceNetwork& parent)
-        : closed(parent.closed.size()), closed_incidence(parent.closed.size()),
-          physical_incidence(parent.closed_images.size()) {}
+    explicit ReferenceHistoryLayout(const ReferenceNetwork& parent, bool projected = false)
+        : closed(parent.closed.size()), projected(projected), closed_incidence(parent.closed.size()),
+          physical_incidence(projected ? 0 : parent.closed_images.size()) {}
     void append(const Bits& coordinates, const Bits* physical = nullptr) {
         auto row = coordinates >> closed;
         // Only wholly closed certified rows have this physical-frame pullback.
@@ -306,7 +307,10 @@ struct ReferenceHistoryBoundary {
         if(frame.x == previous_x) return;
         auto delta = frame.x ^ previous_x;
         Bits closed_delta;
-        xor_lists(closed_delta, parent.closed_images, delta, parent.closed.size());
+        // The projected sampling slice starts with the closed label shifts.
+        // Its layout uses the closed pullback even for entirely affine rows.
+        if(layout && layout->projected) closed_delta = delta.low(parent.closed.size());
+        else xor_lists(closed_delta, parent.closed_images, delta, parent.closed.size());
         actual_closed ^= closed_delta;
         if(!rhs.empty()) {
             auto reached = [&](const std::vector<size_t>& incidence) {
@@ -316,7 +320,7 @@ struct ReferenceHistoryBoundary {
                 }
             };
             closed_delta.each([&](size_t bit) { reached(layout->closed_incidence[bit]); });
-            delta.each([&](size_t bit) {
+            if(!layout->projected) delta.each([&](size_t bit) {
                 if(bit < layout->physical_incidence.size()) reached(layout->physical_incidence[bit]);
             });
         }

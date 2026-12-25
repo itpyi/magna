@@ -96,6 +96,7 @@ struct SamplingNetworkSession {
     ReferenceBoundary query_scratch;
     Bits base, bra_after, ket_after;
     Frame previous, common_previous;
+    const QueryOffsets* offsets = nullptr;
     // Common symbolic rotation update before bra/ket trace cancellation.
     // Its coordinate order is compiler provenance, shared with continuations.
     ReferenceTransform common;
@@ -160,17 +161,27 @@ struct SamplingNetworkSession {
             add(prepared.ket_phase[j], ket);
         }
     }
+    // Visit each changed slot once even when both sign bits are set.
+    template<class Visit>
+    void changed_rotations(const Frame& frame, const Frame& before, Visit visit) const {
+        const auto& source = plan.compiled.plan;
+        size_t first = offsets ? offsets->reversal : source.physical;
+        auto changed = frame.x ^ before.x;
+        if(!offsets) changed |= frame.z ^ before.z;
+        changed.each([&](size_t bit) {
+            if(bit >= first && bit < first + source.magic.size()) visit(bit - first);
+            if(offsets && bit >= offsets->phase && bit < offsets->phase + source.magic.size()) {
+                auto j = bit - offsets->phase;
+                if(!changed.bit(first + j)) visit(j);
+            }
+        });
+    }
     void update_common(const Frame& frame) {
         if(zero) return;
         const size_t physical = plan.compiled.plan.physical;
-        auto changed = (frame.x ^ common_previous.x) | (frame.z ^ common_previous.z);
-        changed.each([&](size_t bit) {
-            if(bit >= physical && bit < physical + common.exponents.size()) {
-                size_t j = bit - physical;
-                common.exponents[j] =
-                        mod8((frame.x.bit(bit) ? -plan.compiled.plan.magic[j] : plan.compiled.plan.magic[j]) +
-                                4 * frame.z.bit(bit));
-            }
+        QueryInput input(frame, offsets);
+        changed_rotations(frame, common_previous, [&](size_t j) {
+            common.exponents[j] = input.exponent(physical, j, plan.compiled.plan.magic[j]);
         });
         common_previous = frame;
     }
@@ -178,21 +189,17 @@ struct SamplingNetworkSession {
         update_common(frame);
         if(!prepared.certificate || zero) return;
         const auto& n = *prepared.parent->reference;
-        auto changed = (frame.x ^ previous.x) | (frame.z ^ previous.z);
-        for(auto bit : changed.indices())
-            if(bit >= n.physical && bit < n.physical + n.magic.size()) {
-                size_t j = bit - n.physical;
-                auto exponent = [&](const Frame& f) {
-                    return mod8((f.x.bit(bit) ? -plan.compiled.plan.magic[j] : plan.compiled.plan.magic[j]) +
-                            4 * f.z.bit(bit));
-                };
-                int delta = common.exponents[j] - exponent(previous);
-                phase_update(j, -delta * (bra_after.bit(j) ? -1 : 1), delta * (ket_after.bit(j) ? -1 : 1));
-                constant = mod8(constant + delta * (int(ket_after.bit(j)) - int(bra_after.bit(j))));
-            }
+        auto change = [&](size_t j) {
+            int before = QueryInput(previous, offsets).exponent(n.physical, j, plan.compiled.plan.magic[j]);
+            int delta = common.exponents[j] - before;
+            if(!delta) return;
+            phase_update(j, -delta * (bra_after.bit(j) ? -1 : 1), delta * (ket_after.bit(j) ? -1 : 1));
+            constant = mod8(constant + delta * (int(ket_after.bit(j)) - int(bra_after.bit(j))));
+        };
         auto flip = frame.x ^ previous.x;
+        changed_rotations(frame, previous, change);
         for(size_t j = 0; j < n.boundary.keep.size(); j++)
-            if(n.boundary.keep[j].parity_and(flip)) base.flip(j);
+            if(offsets ? flip.bit(offsets->keep + j) : n.boundary.keep[j].parity_and(flip)) base.flip(j);
         previous = frame;
         if(!elimination) return;
         if(!elimination->matches(quadratic)) {
@@ -230,7 +237,7 @@ struct SamplingNetworkSession {
             const auto& actual = actual_closed(frame);
             for(size_t j = 0; j < prepared.parent->closed.size(); j++) caps.push_back(actual.bit(j));
             auto result = prepared.parent->reference->evaluate(
-                    frame, plan.compiled.plan.magic, caps, false, ws, plan.limits, &plan.database, true, &common);
+                    {frame, offsets}, plan.compiled.plan.magic, caps, false, ws, plan.limits, &plan.database, true, &common);
             resource_constructions += result.diagnostics.resource_constructions;
             coordinate_constructions += result.diagnostics.phase_coordinate_constructions;
             transported_terms = std::move(result.terms);
