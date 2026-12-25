@@ -11,6 +11,20 @@ from unittest.mock import patch
 from scripts import macos_verification as mac
 
 
+class TestWorkflowConcurrency(unittest.TestCase):
+    def test_waiting_approval_does_not_hold_the_next_pr_run(self):
+        workflow = Path(__file__).resolve().parents[2] / '.github/workflows/tests.yml'
+        header, jobs = workflow.read_text().split('\njobs:\n')
+        self.assertIn("group: tests-${{ github.event_name == 'pull_request' && github.run_id || github.ref }}", header)
+
+        # A new push cancels only its own PR's matching test, including the Python version.
+        for job, key in [('source', 'source-${{ matrix.python }}'), ('wheel', 'wheel'), ('macos', 'macos')]:
+            with self.subTest(job=job):
+                block = jobs.split(f'  {job}:\n', 1)[1].split('    steps:', 1)[0]
+                self.assertIn('group: tests-' + key + '-${{ github.ref }}\n', block)
+                self.assertIn('cancel-in-progress: true', block)
+
+
 class MacVerificationTests(unittest.TestCase):
     def setUp(self):
         # A fork run may have an empty pull_requests array.
