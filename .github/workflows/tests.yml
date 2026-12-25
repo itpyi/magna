@@ -8,11 +8,15 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: tests-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # A protected environment can stay pending after cancellation. Give each PR run
+  # its own group and cancel superseded tests individually, before the approval.
+  group: tests-${{ github.event_name == 'pull_request' && github.run_id || github.ref }}
 jobs:
   source:
     name: Source (ubuntu-latest, Python ${{ matrix.python }})
+    concurrency:
+      group: tests-source-${{ matrix.python }}-${{ github.ref }}
+      cancel-in-progress: true
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -30,6 +34,9 @@ jobs:
           ./scripts/python.sh scripts/project_checks.py --suite current
   wheel:
     name: Installed wheel (ubuntu-latest)
+    concurrency:
+      group: tests-wheel-${{ github.ref }}
+      cancel-in-progress: true
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -52,6 +59,9 @@ jobs:
         run: ./scripts/python.sh -m unittest discover -s tests/core -p test_installed_interface.py -v
   macos:
     name: macOS (installed wheel and source)
+    concurrency:
+      group: tests-macos-${{ github.ref }}
+      cancel-in-progress: true
     runs-on: macos-latest
     steps:
       # Build the wheel before either source build writes into core/magna.
