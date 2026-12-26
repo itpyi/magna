@@ -611,7 +611,8 @@ void check_reference_boundary() {
                 auto request = prepare_request({Bits(mask)}, known, parent, records, layout, schedule);
                 auto expected = affine_values({physical}, frame, Bits(sector));
                 require(request.affine == bool(expected) &&
-                                (!expected || affine_word(request, Bits(sector), frame) == *expected),
+                                (!expected || affine_word(request, parent.closed_values(frame, Bits(sector))) ==
+                                        *expected),
                         "prepared affine recipes use actual sector and frame");
             }
             {
@@ -637,25 +638,34 @@ void check_reference_boundary() {
     // a formerly contradictory dependent row when its RHS changes back.
     const std::vector<Bits> observed = {Bits(3), Bits(2), Bits(1), Bits(0), Bits(3)};
     auto coordinates = parent.coordinates(observed);
-    for(bool direct_closed : {false, true}) {
+    for(bool compact : {false, true}) {
         ReferenceHistoryLayout layout(parent);
-        for(size_t j = 0; j < observed.size(); j++)
-            layout.append(coordinates[j], direct_closed ? &observed[j] : nullptr);
+        for(const auto& row : coordinates) layout.append(row);
+        SamplingIncidence changes;
+        // The same closed value comes from physical bit 0 or shared bit 65.
+        changes.closed.offsets.resize(66);
+        changes.closed.push(std::vector<size_t>{0});
         layout.finish();
         for(size_t sector = 0; sector < 2; sector++)
             for(size_t outcomes = 0; outcomes < 32; outcomes++) {
-                ReferenceHistoryBoundary committed(parent, Bits(sector), &layout);
+                ReferenceHistoryBoundary committed(parent, Bits(sector), &layout, compact ? &changes : nullptr);
                 std::vector<int> values;
                 Frame frame;
+                auto synchronize = [&]() {
+                    Bits bits = frame.x.bit(0) ? Bits::unit(65) : Bits();
+                    BoundarySymbols boundary;
+                    RotationSymbols rotations;
+                    committed.synchronize(compact ? QueryInput(bits, boundary, rotations) : QueryInput(frame));
+                };
                 frame.x = Bits(3);
-                committed.synchronize(frame);
+                synchronize();
                 for(size_t j = 0; j < observed.size(); j++) {
                     values.push_back((outcomes >> j) & 1);
                     committed.append(values.back());
                 }
                 for(size_t flip : {size_t(0), size_t(1), size_t(3), size_t(2), size_t(0), size_t(0), size_t(3)}) {
                     frame.x = Bits(flip);
-                    committed.synchronize(frame);
+                    synchronize();
                     auto fresh = parent.project({}, observed, values, parent.closed_values(frame, Bits(sector)));
                     require(committed.actual_closed == parent.closed_values(frame, Bits(sector)),
                             "incremental closed values retain initial assignment and cancelling deltas");
@@ -670,7 +680,7 @@ void check_reference_boundary() {
                                 "committed dependent and mixed rows retain absolute event under changed closed RHS");
                     }
                     auto updates = committed.rhs_updates;
-                    committed.synchronize(frame);
+                    synchronize();
                     require(committed.rhs_updates == updates && committed.rhs.size() == observed.size(),
                             "unchanged assignment processes neither old observations nor RHS updates");
                 }
@@ -786,7 +796,7 @@ void check_incremental_history_session() {
         // The fixed layout holds every row this fixture observes; a session
         // reaches them one at a time, with queries on each reached prefix.
         ReferenceHistoryLayout layout(*parent);
-        for(auto row : {Bits(1), Bits(3), Bits(2)}) layout.append(parent->coordinates({row})[0], &row);
+        for(auto row : {Bits(1), Bits(3), Bits(2)}) layout.append(parent->coordinates({row})[0]);
         layout.finish();
         for(size_t sector = 0; sector < 2; sector++) {
             SamplingNetworkSession current(prepared, plan, Bits(sector), &layout);
@@ -1242,6 +1252,44 @@ int main() {
         selected.outcomes = {2};
         rejects_task(selected);
     }
+    {
+        // Rows 0 and 3 alias. Row 4 sees feedback only, and the fixed offset
+        // distinguishes 6 from 1 and 2 even though their variable parts agree.
+        size_t budget = 4096;
+        FaultColumns columns(budget);
+        FaultMap map;
+        std::vector<Symbol> ids(7);
+        require(columns.constant(map, Bits(64)) && columns.append(map.actions, Bits(0b1001111)) &&
+                        columns.append(map.actions, Bits(0b1001111)) &&
+                        columns.append(map.decisions, Bits(0b1010110)) && columns.finish(map, ids, budget),
+                "compile physical, fixed and decision columns together");
+        require(map.symbols == 4 && map.masks.size() == 3 && map.actions[0] == map.actions[1] &&
+                        ids == std::vector<Symbol>({0, 1, 1, 0, 2, no_symbol, 3}),
+                "identical rows and columns share storage, zero rows have no bit");
+        map.sites = {{0, false}, {1, false}};
+        Bits bits;
+        map.start(bits);
+        require(bits == Bits(8), "fixed symbol initialization");
+        map.fault(bits, 0, 0);
+        require(bits == Bits(3), "shared symbol toggles only once");
+        map.feedback(bits, 0);
+        require(bits == Bits(13), "a decision updates the same assignment");
+        map.fault(bits, 1, 0);
+        require(bits == Bits(6), "distinct sites with equal masks cancel");
+        SelectionChecks checks;
+        checks.ends = {2, 3, 6};
+        checks.expected = Bits(2);
+        SymbolChecks tests;
+        tests.prepare(checks, ids);
+        require(!tests.excludes(bits, 0) && tests.excludes(Bits(), 0) && tests.excludes(bits, 1),
+                "aliased checks keep independent expectations and release cuts");
+        checks.ends = {1, 3};
+        SymbolChecks contradictory;
+        contradictory.prepare(checks, ids);
+        require(!contradictory.excludes(Bits(), 0) && contradictory.excludes(Bits(), 1) &&
+                        contradictory.excludes(bits, 1),
+                "opposite tests of one bit exclude both values at the correct cut");
+    }
     auto shared_noise = std::make_shared<const FileNoisePlan>(prepare_file_noise(runtime_file));
     CompiledExperiment runtime(FileSource(runtime_file, {1}, {}, zero_target), runtime_task, shared_noise, {}, {});
     require(&runtime.noise == shared_noise.get(), "runtime shares the original immutable noise plan");
@@ -1313,7 +1361,7 @@ int main() {
                 inputs.clear();
                 next = seed;
                 auto projected = run.sample_batch(replay_hooks, true);
-                require(run.projection && end == next && reports == inputs, "projected causal replay");
+                require(run.symbol_plan && end == next && reports == inputs, "projected causal replay");
                 require(reference.noise.weight.n == projected.noise.weight.n &&
                                 reference.noise.weight.d == projected.noise.weight.d &&
                                 reference.proposal_denominator == projected.proposal_denominator,
@@ -1329,7 +1377,7 @@ int main() {
             require(choices.size() == law->actions.size(), "replay reaches every categorical alternative");
             // The first example has four single actions and a two-qubit
             // channel. The second mixes explicit and template categories.
-            require(run.projection->actions.size() == 8, "one column per generator or explicit action");
+            require(run.symbol_plan->faults.actions.size() == 8, "one column per generator or explicit action");
         };
         replay("H 0\nX_ERROR(1/5) 0\nT 0\nX_ERROR(1/5) 0\nH 0\nT 0\n"
                "DEPOLARIZE2(1/3) 0 1\nM(1/5) 1\nH 2\nM 2\nZ_ERROR(1/7) 3\n", false);

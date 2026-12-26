@@ -30,8 +30,9 @@ the [operation-level API](operations.md) and the [exact value types](values.md) 
    the history sampler draws the reported bits that decoder needs from the sampling network:
    `affine_support` (the default) proposes them from a linear family that contains every possible
    history and reweights the draw exactly, and `exact_marginal` draws each bit from its exact
-   conditional probability. The sampler then calls the decoder and transports
-   faults and decisions as Pauli updates onto the prepared networks. The draw's acceptance and
+   conditional probability. The sampler then calls the decoder.
+   In eligible CPU batches the networks read [shared symbols](compiler.md#projecting-faults-onto-queries)
+   updated by faults and returned decisions. Other paths transport Pauli frames. The draw's acceptance and
    error masses are then exact contractions of the terminal networks. On the CPU, `run` can
    [stop a draw early](compiler.md#stopping-a-draw-early) when postselection can no longer succeed. Contributions and weights
    accumulate into the estimates, standard errors and efficiency diagnostics.

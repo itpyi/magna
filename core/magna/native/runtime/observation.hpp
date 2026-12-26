@@ -24,9 +24,8 @@ struct ObservationRequest {
     // request determines it, and the inserted rows its reduction passes through.
     std::vector<size_t> inserted;
     IndexLists chains;
-    // Affine rows report the parity of their label coordinates on the virtual
-    // sector and of the X components of their physical frame bits.
-    IndexLists sector_bits, frame_bits;
+    // The session already includes the frame or symbol shifts in these labels.
+    IndexLists closed_bits;
     // Other rows are queried on the sampling parent in these coordinates.
     ReferenceRows rows;
 };
@@ -68,40 +67,28 @@ inline ObservationRequest prepare_request(const std::vector<Bits>& masks, Causal
     auto rows = map(causal.pending);
     r.affine = std::all_of(
             rows.labels.begin(), rows.labels.end(), [&](const Bits& row) { return row.size() <= closed; });
-    std::vector<size_t> chain, bits;
+    std::vector<size_t> chain;
     for(size_t j = 0; j < r.pending; j++) {
         const auto& mask = causal.pending[j];
-        if(r.affine) {
-            r.sector_bits.push(rows.labels[j].indices());
-            bits.clear();
-            mask.each([&](size_t bit) { bits.push_back(map.physical.at(bit)); });
-            r.frame_bits.push(bits);
-        }
+        if(r.affine) r.closed_bits.push(rows.labels[j].indices());
         chain.clear();
         bool inserted = known.insert(mask, 0, &chain).first;
         r.chains.push(chain);
         r.inserted.push_back(inserted ? schedule.rows.size() : ReferenceHistoryLayout::absent);
         if(!inserted) continue;
-        Bits physical;
-        const bool direct = rows.labels[j].size() <= closed;
-        if(direct) mask.each([&](size_t bit) { physical.set(map.physical[bit]); });
-        layout.append(rows.labels[j], direct ? &physical : nullptr);
+        layout.append(rows.labels[j]);
         schedule.rows.push_back(mask);
         schedule.coordinates.labels.push_back(rows.labels[j]);
     }
     if(!r.affine) r.rows = std::move(rows);
     return r;
 }
-// Reported values of an affine request's pending rows under the actual virtual
-// sector and frame.
-inline Bits affine_word(const ObservationRequest& request, const Bits& sector, const Frame& frame) {
+inline Bits affine_word(const ObservationRequest& request, const Bits& actual_closed) {
     Bits word;
+    const auto& rows = request.closed_bits;
     for(size_t j = 0; j < request.pending; j++) {
         int value = 0;
-        for(auto bit = request.sector_bits.begin(j); bit != request.sector_bits.end(j); ++bit)
-            value ^= sector.bit(*bit);
-        for(auto bit = request.frame_bits.begin(j); bit != request.frame_bits.end(j); ++bit)
-            value ^= frame.x.bit(*bit);
+        for(auto bit = rows.begin(j); bit != rows.end(j); ++bit) value ^= actual_closed.bit(*bit);
         if(value) word.set(j);
     }
     return word;

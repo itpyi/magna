@@ -95,8 +95,14 @@ struct SamplingNetworkSession {
     ReferenceHistoryBoundary committed;
     ReferenceBoundary query_scratch;
     Bits base, bra_after, ket_after;
-    Frame previous, common_previous;
-    const QueryOffsets* offsets = nullptr;
+    struct Previous {
+        Bits x, z;
+        void save(const QueryInput& input) {
+            x = input.x;
+            z = input.z();
+        }
+    };
+    Previous previous, common_previous;
     // Common symbolic rotation update before bra/ket trace cancellation.
     // Its coordinate order is compiler provenance, shared with continuations.
     ReferenceTransform common;
@@ -111,8 +117,8 @@ struct SamplingNetworkSession {
     size_t resource_constructions = 0, coordinate_constructions = 0;
     bool zero = false;
     SamplingNetworkSession(const SamplingNetworkPlan& prepared, const BoundaryTracePlan& plan, const Bits& sector,
-            const ReferenceHistoryLayout* layout = nullptr)
-        : prepared(prepared), plan(plan), committed(*prepared.parent, sector, layout) {
+            const ReferenceHistoryLayout* layout = nullptr, const SamplingIncidence* changes = nullptr)
+        : prepared(prepared), plan(plan), committed(*prepared.parent, sector, layout, changes) {
         common.exponents = plan.compiled.plan.magic;
         const auto& n = *prepared.parent->reference;
         Bits rhs;
@@ -163,44 +169,48 @@ struct SamplingNetworkSession {
     }
     // Visit each changed slot once even when both sign bits are set.
     template<class Visit>
-    void changed_rotations(const Frame& frame, const Frame& before, Visit visit) const {
-        const auto& source = plan.compiled.plan;
-        size_t first = offsets ? offsets->reversal : source.physical;
-        auto changed = frame.x ^ before.x;
-        if(!offsets) changed |= frame.z ^ before.z;
-        changed.each([&](size_t bit) {
-            if(bit >= first && bit < first + source.magic.size()) visit(bit - first);
-            if(offsets && bit >= offsets->phase && bit < offsets->phase + source.magic.size()) {
-                auto j = bit - offsets->phase;
-                if(!changed.bit(first + j)) visit(j);
-            }
-        });
+    void changed_rotations(const QueryInput& input, const Previous& before, Visit visit) const {
+        auto changed = input.x ^ before.x;
+        if(input.rotations) {
+            const auto& slots = committed.changes->rotations;
+            changed.each([&](size_t bit) {
+                for(auto it = slots.begin(bit); it != slots.end(bit); ++it) {
+                    auto sign = input.rotations->reversal[*it];
+                    if(bit == sign || !changed.bit(sign)) visit(*it);
+                }
+            });
+        } else {
+            const auto& source = plan.compiled.plan;
+            changed |= input.z() ^ before.z;
+            changed.each([&](size_t bit) {
+                if(bit >= source.physical && bit < source.physical + source.magic.size()) visit(bit - source.physical);
+            });
+        }
     }
-    void update_common(const Frame& frame) {
+    void update_common(const QueryInput& input) {
         if(zero) return;
         const size_t physical = plan.compiled.plan.physical;
-        QueryInput input(frame, offsets);
-        changed_rotations(frame, common_previous, [&](size_t j) {
+        changed_rotations(input, common_previous, [&](size_t j) {
             common.exponents[j] = input.exponent(physical, j, plan.compiled.plan.magic[j]);
         });
-        common_previous = frame;
+        common_previous.save(input);
     }
-    void update(const Frame& frame) {
-        update_common(frame);
+    void update(const QueryInput& input) {
+        update_common(input);
         if(!prepared.certificate || zero) return;
         const auto& n = *prepared.parent->reference;
         auto change = [&](size_t j) {
-            int before = QueryInput(previous, offsets).exponent(n.physical, j, plan.compiled.plan.magic[j]);
-            int delta = common.exponents[j] - before;
+            int value = plan.compiled.plan.magic[j];
+            int delta = common.exponents[j] - input.exponent_on(previous.x, previous.z, n.physical, j, value);
             if(!delta) return;
             phase_update(j, -delta * (bra_after.bit(j) ? -1 : 1), delta * (ket_after.bit(j) ? -1 : 1));
             constant = mod8(constant + delta * (int(ket_after.bit(j)) - int(bra_after.bit(j))));
         };
-        auto flip = frame.x ^ previous.x;
-        changed_rotations(frame, previous, change);
+        auto flip = input.x ^ previous.x;
+        changed_rotations(input, previous, change);
         for(size_t j = 0; j < n.boundary.keep.size(); j++)
-            if(offsets ? flip.bit(offsets->keep + j) : n.boundary.keep[j].parity_and(flip)) base.flip(j);
-        previous = frame;
+            if(input.boundary ? flip.bit(input.boundary->keep[j]) : n.boundary.keep[j].parity_and(flip)) base.flip(j);
+        previous.save(input);
         if(!elimination) return;
         if(!elimination->matches(quadratic)) {
             changed_elimination.emplace(prepared.contraction->columns, quadratic);
@@ -208,19 +218,19 @@ struct SamplingNetworkSession {
             geometry_updates++;
         } else geometry_reuses++;
     }
-    const Bits& actual_closed(const Frame& frame) {
-        committed.synchronize(frame);
+    const Bits& actual_closed(const QueryInput& input) {
+        committed.synchronize(input);
         return committed.actual_closed;
     }
-    const StabilizerTerms& expanded(const Frame& frame) {
-        update_common(frame);
+    const StabilizerTerms& expanded(const QueryInput& input) {
+        update_common(input);
         // One current transported mother per draw, shared by all boundary
         // contractions until the actual assignment changes. No prefix states.
-        if(transported_terms && frame.x == previous.x && frame.z == previous.z) return *transported_terms;
+        if(transported_terms && input.x == previous.x && input.z() == previous.z) return *transported_terms;
         Workspace ws;
         tensor_expansions++;
         if(prepared.certificate) {
-            update(frame);
+            update(input);
             if(zero) {
                 transported_terms.emplace();
                 return *transported_terms;
@@ -234,30 +244,30 @@ struct SamplingNetworkSession {
             // A changed algebraic coordinate domain uses its established
             // certificate route; it is not selected by quotient size or purpose.
             std::vector<int> caps;
-            const auto& actual = actual_closed(frame);
+            const auto& actual = actual_closed(input);
             for(size_t j = 0; j < prepared.parent->closed.size(); j++) caps.push_back(actual.bit(j));
             auto result = prepared.parent->reference->evaluate(
-                    {frame, offsets}, plan.compiled.plan.magic, caps, false, ws, plan.limits, &plan.database, true, &common);
+                    input, plan.compiled.plan.magic, caps, false, ws, plan.limits, &plan.database, true, &common);
             resource_constructions += result.diagnostics.resource_constructions;
             coordinate_constructions += result.diagnostics.phase_coordinate_constructions;
             transported_terms = std::move(result.terms);
         }
-        previous = frame;
+        previous.save(input);
         return *transported_terms;
     }
-    Ket support(const Frame& frame, const std::vector<Bits>& keep, const std::vector<Bits>& events,
+    Ket support(const QueryInput& input, const std::vector<Bits>& keep, const std::vector<Bits>& events,
             const std::vector<int>& values) {
         return support_coordinates(
-                frame, {prepared.parent->coordinates(keep)}, {prepared.parent->coordinates(events)}, values);
+                input, {prepared.parent->coordinates(keep)}, {prepared.parent->coordinates(events)}, values);
     }
-    Ket support_coordinates(const Frame& frame, const ReferenceRows& keep, const ReferenceRows& events,
+    Ket support_coordinates(const QueryInput& input, const ReferenceRows& keep, const ReferenceRows& events,
             const std::vector<int>& values) {
         const auto& parent = *prepared.parent;
-        auto boundary = parent.project_coordinates(keep, events, values, actual_closed(frame));
-        return support_projected(frame, keep.labels.size(), boundary.keep, boundary.events, boundary.outcomes,
+        auto boundary = parent.project_coordinates(keep, events, values, actual_closed(input));
+        return support_projected(input, keep.labels.size(), boundary.keep, boundary.events, boundary.outcomes,
                 boundary.offset, boundary.zero);
     }
-    Ket support_projected(const Frame& frame, size_t width, const std::vector<Bits>& keep,
+    Ket support_projected(const QueryInput& input, size_t width, const std::vector<Bits>& keep,
             const std::vector<Bits>& events, const std::vector<int>& values, const Bits& offset, bool empty) {
         const auto& parent = *prepared.parent;
         if(empty) {
@@ -267,7 +277,7 @@ struct SamplingNetworkSession {
             return support;
         }
         if(prepared.contraction) {
-            update(frame);
+            update(input);
             Ket support;
             if(zero) support.zero = true;
             else support = elimination->support(parent.reference->boundary.keep.size(), base, quadratic.linear);
@@ -280,7 +290,7 @@ struct SamplingNetworkSession {
         // union, never their individual words or cross-term cancellations.
         // Work is polynomial per prepared mother term, irrespective of 2^dim.
         AffineProposalEnvelope envelope(width);
-        for(const auto& [coefficient, k] : expanded(frame)) {
+        for(const auto& [coefficient, k] : expanded(input)) {
             term_visits++;
             auto affine = project_support(k, keep, events, values);
             envelope.include(affine);
@@ -288,25 +298,25 @@ struct SamplingNetworkSession {
         envelope.support.base ^= offset;
         return std::move(envelope.support);
     }
-    const ReferenceBoundary& query_boundary(const Frame& frame, const ReferenceRows& keep) {
+    const ReferenceBoundary& query_boundary(const QueryInput& input, const ReferenceRows& keep) {
         // Only query-specific keep/trace scratch is materialized. Committed
         // event rows remain in the session and are passed by const reference.
         // The caller consumes this view before the next query. No reference
         // into keep survives its clear/reserve, or an observation append.
         auto& out = query_scratch;
         out.keep.clear();
-        out.offset = parities(keep.labels, actual_closed(frame));
+        out.offset = parities(keep.labels, actual_closed(input));
         out.keep.reserve(keep.labels.size());
         for(const auto& row : keep.labels) out.keep.push_back(row >> prepared.parent->closed.size());
         return out;
     }
-    Ket support_committed(const Frame& frame, const ReferenceRows& keep) {
-        const auto& query = query_boundary(frame, keep);
+    Ket support_committed(const QueryInput& input, const ReferenceRows& keep) {
+        const auto& query = query_boundary(input, keep);
         const auto& b = committed.boundary;
-        return support_projected(frame, keep.labels.size(), query.keep, b.events, b.outcomes, query.offset, b.zero);
+        return support_projected(input, keep.labels.size(), query.keep, b.events, b.outcomes, query.offset, b.zero);
     }
-    StabilizerTerms weighted(const Frame& frame) {
-        update(frame);
+    StabilizerTerms weighted(const QueryInput& input) {
+        update(input);
         if(zero) return {};
         auto k = elimination->evaluate(prepared.parent->reference->boundary.keep.size(), base, quadratic.linear,
                 prepared.parent->reference->restricted.clifford.power, constant);
@@ -314,41 +324,41 @@ struct SamplingNetworkSession {
         if(!k.zero) terms.emplace_back(resource_entries(prepared.certificate->reference)[0].coefficient, std::move(k));
         return terms;
     }
-    BoundaryResult query_committed(const Frame& frame, const ReferenceRows& keep) {
-        const auto& query = query_boundary(frame, keep);
+    BoundaryResult query_committed(const QueryInput& input, const ReferenceRows& keep) {
+        const auto& query = query_boundary(input, keep);
         const auto& b = committed.boundary;
         BoundaryResult result;
         result.tensor.output_count = keep.labels.size();
         if(!b.zero) {
             Workspace ws;
             if(prepared.contraction) {
-                auto terms = weighted(frame);
+                auto terms = weighted(input);
                 result.terms = contract_probability_terms(terms, query.keep, b.events, b.outcomes, ws);
-            } else result.terms = contract_probability_terms(expanded(frame), query.keep, b.events, b.outcomes, ws);
+            } else result.terms = contract_probability_terms(expanded(input), query.keep, b.events, b.outcomes, ws);
             for(auto& [coefficient, k] : result.terms) k.base ^= query.offset;
         }
         result.tensor.zero = result.terms.empty();
         return result;
     }
-    Scalar mass_committed(const Frame& frame) {
-        committed.synchronize(frame);
+    Scalar mass_committed(const QueryInput& input) {
+        committed.synchronize(input);
         const auto& b = committed.boundary;
         if(b.zero) return {};
         Workspace ws;
         if(prepared.contraction) {
-            auto terms = weighted(frame);
+            auto terms = weighted(input);
             return boundary_sum(terms, b.events, b.outcomes, ws);
         }
-        return boundary_sum(expanded(frame), b.events, b.outcomes, ws);
+        return boundary_sum(expanded(input), b.events, b.outcomes, ws);
     }
-    Scalar mass_coordinates(const Frame& frame, const ReferenceRows& events, const std::vector<int>& values) {
+    Scalar mass_coordinates(const QueryInput& input, const ReferenceRows& events, const std::vector<int>& values) {
         const auto& parent = *prepared.parent;
         StabilizerTerms terms;
-        auto boundary = parent.project_coordinates({}, events, values, actual_closed(frame));
+        auto boundary = parent.project_coordinates({}, events, values, actual_closed(input));
         if(boundary.zero) return {};
-        if(prepared.contraction) terms = weighted(frame);
+        if(prepared.contraction) terms = weighted(input);
         Workspace ws;
-        return boundary_sum(prepared.contraction ? terms : expanded(frame), boundary.events, boundary.outcomes, ws);
+        return boundary_sum(prepared.contraction ? terms : expanded(input), boundary.events, boundary.outcomes, ws);
     }
 };
 } // namespace magic_native

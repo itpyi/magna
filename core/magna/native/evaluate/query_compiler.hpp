@@ -120,26 +120,44 @@ struct TracePreparation {
 struct ReferenceTransform {
     std::vector<int> exponents;
 };
-// Slices of a joint assignment, in the original network's row and slot order.
-// A frame query and a projected query share the same nonlinear phase algebra.
-struct QueryOffsets {
-    size_t events = 0, keep = 0, sign = 0, reversal = 0, phase = 0;
+// A network names the shared bits it reads in its own boundary and slot
+// order. A row with identically zero response needs no bit.
+using Symbol = uint32_t;
+constexpr Symbol no_symbol = UINT32_MAX;
+struct BoundarySymbols {
+    std::vector<Symbol> events, keep, signs;
+};
+struct RotationSymbols {
+    std::vector<Symbol> reversal, phase;
 };
 struct QueryInput {
-    const Frame& frame;
-    const QueryOffsets* offsets;
-    QueryInput(const Frame& frame, const QueryOffsets* offsets = nullptr) : frame(frame), offsets(offsets) {}
+    const Bits& x;
+    const Frame* frame;
+    const BoundarySymbols* boundary = nullptr;
+    const RotationSymbols* rotations = nullptr;
+    size_t observable = 0;
+    QueryInput(const Frame& frame) : x(frame.x), frame(&frame) {}
+    QueryInput(const Bits& bits, const BoundarySymbols& labels, const RotationSymbols& slots, size_t j = 0)
+        : x(bits), frame(nullptr), boundary(&labels), rotations(&slots), observable(j) {}
+    const Bits& z() const { return frame ? frame->z : empty; }
+
     int sign(const BoundarySpec& b) const {
-        return offsets ? frame.x.bit(offsets->sign) : b.x.parity_and(frame.z) ^ b.z.parity_and(frame.x);
+        return boundary ? x.bit(boundary->signs[observable]) : b.x.parity_and(z()) ^ b.z.parity_and(x);
     }
     int kept(const BoundarySpec& b, size_t j) const {
-        return offsets ? frame.x.bit(offsets->keep + j) : b.keep[j].parity_and(frame.x);
+        return boundary ? x.bit(boundary->keep[j]) : b.keep[j].parity_and(x);
     }
     int exponent(size_t physical, size_t j, int value) const {
-        bool reverse = frame.x.bit((offsets ? offsets->reversal : physical) + j);
-        bool phase = offsets ? frame.x.bit(offsets->phase + j) : frame.z.bit(physical + j);
+        return exponent_on(x, z(), physical, j, value);
+    }
+    int exponent_on(const Bits& a, const Bits& b, size_t physical, size_t j, int value) const {
+        bool reverse = a.bit(rotations ? rotations->reversal[j] : physical + j);
+        bool phase = rotations ? a.bit(rotations->phase[j]) : b.bit(physical + j);
         return mod8((reverse ? -value : value) + 4 * phase);
     }
+
+private:
+    inline static const Bits empty;
 };
 struct CompiledNetwork {
     BoundarySpec boundary;
@@ -173,9 +191,9 @@ struct CompiledNetwork {
         rhs.w.assign((outcomes.size() + 63) / 64, 0);
         for(size_t j = 0; j < outcomes.size(); j++) {
             int bit = outcomes[j] ^ reference_outcomes[j];
-            if(input.offsets) bit ^= input.frame.x.bit(input.offsets->events + j);
+            if(input.boundary) bit ^= input.x.bit(input.boundary->events[j]);
             else
-                for(auto k = event_frame.begin(j); k != event_frame.end(j); k++) bit ^= input.frame.x.bit(*k);
+                for(auto k = event_frame.begin(j); k != event_frame.end(j); k++) bit ^= input.x.bit(*k);
             rhs.w[j / 64] |= uint64_t(bit != 0) << (j % 64);
         }
         rhs.trim();

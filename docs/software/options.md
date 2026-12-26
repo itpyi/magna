@@ -36,7 +36,7 @@ The time limit still applies to these draws.
 
 The optional [CPU fault projection table](architecture/compiler.md#projecting-faults-onto-queries)
 has its own allowance of `max_table_bytes`.
-If the columns do not fit, the sampler uses the original Pauli frames and still checks for early rejection.
+If the masks and their indices do not fit, the sampler uses the original Pauli frames and still checks for early rejection.
 The limit does not bound total process memory, temporary workspace or the cache of evaluated draws.
 
 ## Reading the resource report

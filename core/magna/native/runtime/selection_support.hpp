@@ -68,10 +68,56 @@ struct SelectionChecks {
         if(ends.size() <= first_cut) ends.resize(first_cut + 1, rows.size());
         std::fill_n(ends.begin(), first_cut, 0);
     }
-    bool excludes(const Frame& frame, size_t cut, std::optional<size_t> offset = {}) const {
+    bool excludes(const Frame& frame, size_t cut) const {
         if(cut >= ends.size()) return false;
         for(size_t j = cut ? ends[cut - 1] : 0; j < ends[cut]; j++)
-            if((offset ? frame.x.bit(*offset + j) : rows[j].parity_and(frame.x)) != expected.bit(j)) return true;
+            if(rows[j].parity_and(frame.x) != expected.bit(j)) return true;
+        return false;
+    }
+};
+
+// Group checks by their release cut, then by the word of the assignment.
+// Opposite expectations on an aliased bit make that cut impossible.
+struct SymbolChecks {
+    struct Test {
+        size_t word;
+        uint64_t mask, expected;
+    };
+    std::vector<Test> tests;
+    std::vector<size_t> ends;
+    size_t impossible = SIZE_MAX;
+
+    void prepare(const SelectionChecks& selection, const std::vector<Symbol>& ids) {
+        size_t j = 0;
+        for(auto end : selection.ends) {
+            std::map<size_t, Test> words;
+            for(; j < end; ++j) {
+                auto bit = ids[j];
+                bool expected = selection.expected.bit(j);
+                if(bit == no_symbol) {
+                    if(expected) impossible = std::min(impossible, ends.size());
+                    continue;
+                }
+                auto index = bit / 64;
+                auto& word = words.try_emplace(index, Test{index, 0, 0}).first->second;
+                auto mask = uint64_t(1) << (bit % 64);
+                if((word.mask & mask) && bool(word.expected & mask) != expected)
+                    impossible = std::min(impossible, ends.size());
+                word.mask |= mask;
+                if(expected) word.expected |= mask;
+            }
+            for(const auto& entry : words) tests.push_back(entry.second);
+            ends.push_back(tests.size());
+        }
+    }
+    bool excludes(const Bits& bits, size_t cut) const {
+        if(cut >= impossible) return true;
+        if(cut >= ends.size()) return false;
+        for(size_t j = cut ? ends[cut - 1] : 0; j < ends[cut]; ++j) {
+            const auto& test = tests[j];
+            auto value = test.word < bits.w.size() ? bits.w[test.word] : 0;
+            if((value & test.mask) != test.expected) return true;
+        }
         return false;
     }
 };

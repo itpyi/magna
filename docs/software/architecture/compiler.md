@@ -57,29 +57,36 @@ Both keep draws with zero acceptance, and both use the same target overlap.
 
 ## Projecting faults onto queries
 
-On the CPU, the first eligible `run` on a compiled circuit tries to build a table of fault effects.
-The table gives the changes each physical noise action or readout flip makes to the inputs of the prepared queries.
-For a one- or two-qubit Pauli channel it stores just the X and Z changes on each wire.
-For example, the 15 alternatives of a two-qubit channel share four columns.
-An explicit correlated channel keeps one column per alternative.
-The table also holds the fixed offset and a column for each feedback bit.
-For example, an X fault just before a T gate and one just after it can agree on the output Pauli
-but disagree on the sign of the rotation. The table keeps that sign and the phase correction separately.
-It also records event and open boundary shifts, observable signs and the target network's own transport.
-When the target continues the protocol, preparation maps the target parities back through the shared endpoints once.
+On the CPU, the first eligible `run` compiles the effect of faults on the binary inputs of all three networks.
+For example, an X just before a T gate and an X just after it can give the same output Pauli.
+Only the first reverses the rotation. Keeping the output Pauli alone would lose that distinction.
 
-An early fault can change the signs of many later rotations.
-Each column stores packed words over the affected span, or just the nonzero words and their indices when that is smaller.
-Preparation checks the site and column storage against [`max_table_bytes`](../options.md#options) as it builds the table.
-If the table would exceed the budget, preparation discards it and sampling uses the original frame transport.
-The same postselection checks work on either representation.
+**Draw physical errors.** Each noise site still chooses at most one alternative from its original
+distribution or the importance proposal. The sampler accounts for the likelihood of that choice
+even when it changes no network input.
 
-The sampler draws the original mutually exclusive alternatives and combines their columns by XOR.
-Even a column with no set bits contributes its original likelihood factor.
-The sector and the reports observed so far stay separate from these changes.
-Each decoder sees its declared inputs, and only its returned decisions update the assignment for later queries.
-The networks still evaluate the phase and the exact masses.
-Without sampled histories, equal joint assignments can share the cached masses, including the target overlap.
+**Update shared symbols.** A symbol is a bit that tells a network whether to flip one of its inputs.
+The compiler records which rotation signs, phase corrections, boundary shifts and observable signs
+each fault, readout flip and external decision changes. It includes the target's own transport.
+Inputs that respond identically to every column and have the same fixed offset share one bit.
+Identically zero inputs need no bit.
+
+Each draw starts with the fixed offset. As the sampler chooses faults, it XORs their masks into the shared bits.
+A two-qubit Pauli channel combines four X and Z masks to cover its 15 alternatives.
+Explicit correlated alternatives can each have their own mask.
+Equal masks share storage, even across sites with different probabilities.
+
+**Read the symbols.** The networks read the shared bits by index in their own query order.
+The sampling network updates only the affected rotations and closed labels when the assignment changes.
+The sector and the reported history remain separate. Each decoder sees only its declared inputs.
+Its returned decisions toggle the corresponding symbols before the next query.
+The acceptance and fidelity networks evaluate the exact masses.
+Without sampled histories, identical assignments can reuse cached masses, including the target overlap.
+
+The table stores packed words, using indexed nonzero words when that costs less.
+Preparation budgets the masks, site descriptors, reader indices and checks against
+[`max_table_bytes`](../options.md#options). If preparation would exceed the allowance,
+the sampler keeps the original frame transport and checks postselection on the frame.
 
 This table is used for noisy tasks without sampled histories and for noisy `affine_support` tasks with decoders.
 When a task includes a terminal recovery, its decision columns follow those of the physical circuit.
@@ -108,7 +115,8 @@ Preparation derives the check from the acceptance network it has already built:
 
 These checks are linear combinations of the acceptance event shifts.
 Two checks with the same fault dependence can still have different expected values or become available at different times.
-The sampler can test the initial conditions after drawing the faults.
+The sampler tests conditions due at the same point together, one packed word at a time.
+It can test the initial conditions immediately after drawing the faults.
 It then follows one compiled sequence of decoder calls across both files,
 testing newly available conditions before each subsequent call.
 For example, a decision from the last physical decoder may enable a check before the first recovery call.

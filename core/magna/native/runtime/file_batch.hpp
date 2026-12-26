@@ -19,7 +19,7 @@ struct FileBatch {
             const Stream* stream, Check& check) {
         if(!count) return;
         run.prepare_batch();
-        if(!stream || !run.projection || run.noise.categories.empty() || count == 1) {
+        if(!stream || !run.symbol_plan || run.noise.categories.empty() || count == 1) {
             for(size_t j = 0; j < count; j++) {
                 sample(run, hooks, diagnostics);
                 check();
@@ -27,12 +27,12 @@ struct FileBatch {
             return;
         }
         const size_t branches = run.observation.proposals + !run.sector_support.columns.empty();
-        std::vector<ProjectedNoise> block(std::min(count, size_t(32)));
+        std::vector<BatchDraw> block(std::min(count, size_t(32)));
         while(count) {
             auto preview = *stream;
             auto n = std::min(count, block.size());
             for(size_t j = 0; j < n; j++) {
-                run.projection->draw(run.noise, preview.next64(), block[j]);
+                block[j].sample(run.noise, run.symbol_plan->faults, preview.next64());
                 for(size_t k = 0; k < branches; k++) preview.next64();
             }
             for(size_t j = 0; j < n; j++) {
@@ -42,7 +42,7 @@ struct FileBatch {
             count -= n;
         }
     }
-    void sample(CompiledExperiment& run, const ExecutionHooks& hooks, bool diagnostics, ProjectedNoise* ready = nullptr) {
+    void sample(CompiledExperiment& run, const ExecutionHooks& hooks, bool diagnostics, BatchDraw* ready = nullptr) {
         auto result = run.sample_batch(hooks, diagnostics, ready);
         HistoryContribution computed;
         const auto* contribution = result.unit_contribution.get();

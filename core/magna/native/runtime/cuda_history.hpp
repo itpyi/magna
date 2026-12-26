@@ -425,7 +425,7 @@ struct CudaHistoryReplay {
         } else if(!site.pending.empty()) {
             CudaPhilox rng(shot, cuda_history_seed(seed, index + 2));
             const auto& request = run.observation.requests.at(index);
-            if(request.affine) word = affine_word(request, sector, frame);
+            if(request.affine) word = affine_word(request, session->committed.actual_closed);
             else {
                 if(!support.zero) {
                     word = support.base;

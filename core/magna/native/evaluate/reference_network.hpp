@@ -225,19 +225,15 @@ struct HistoryRecipe {
 struct ReferenceHistoryLayout {
     static constexpr size_t absent = std::numeric_limits<size_t>::max();
     size_t closed = 0;
-    bool projected = false;
     IndexLists closed_bits, slots;
     std::vector<size_t> open_slots, pivots;
     std::vector<Bits> events;
-    std::vector<std::vector<size_t>> closed_incidence, physical_incidence;
-    explicit ReferenceHistoryLayout(const ReferenceNetwork& parent, bool projected = false)
-        : closed(parent.closed.size()), projected(projected), closed_incidence(parent.closed.size()),
-          physical_incidence(projected ? 0 : parent.closed_images.size()) {}
-    void append(const Bits& coordinates, const Bits* physical = nullptr) {
+    std::vector<std::vector<size_t>> closed_incidence;
+    explicit ReferenceHistoryLayout(const ReferenceNetwork& parent)
+        : closed(parent.closed.size()), closed_incidence(closed) {}
+    void append(const Bits& coordinates) {
         auto row = coordinates >> closed;
-        // Only wholly closed certified rows have this physical-frame pullback.
-        const bool direct = row.empty() && physical;
-        auto pullback = direct ? Bits{} : coordinates.low(closed);
+        auto pullback = coordinates.low(closed);
         std::vector<size_t> chain;
         while(!row.empty()) {
             auto pivot = row.size() - 1;
@@ -259,8 +255,7 @@ struct ReferenceHistoryLayout {
             events.push_back(std::move(row));
             closed_parts.push_back(pullback);
         }
-        if(direct) physical->each([&](size_t bit) { physical_incidence.at(bit).push_back(index); });
-        else pullback.each([&](size_t bit) { closed_incidence[bit].push_back(index); });
+        pullback.each([&](size_t bit) { closed_incidence[bit].push_back(index); });
     }
     // Resolve a terminal row through the complete echelon. An empty result means
     // the observed history does not determine it.
@@ -281,19 +276,25 @@ struct ReferenceHistoryLayout {
 private:
     std::vector<Bits> closed_parts;
 };
+// Reverse indices only for the two families of incremental sampling updates.
+struct SamplingIncidence {
+    IndexLists closed, rotations;
+};
 // One draw's observation boundary on a fixed layout: the RHS bit of every
 // appended row and copies of the open rows reached so far. Rows are appended in
 // layout order, so incidence beyond the appended prefix is not yet reached.
 struct ReferenceHistoryBoundary {
     const ReferenceNetwork& parent;
     const ReferenceHistoryLayout* layout = nullptr;
+    const SamplingIncidence* changes;
     ReferenceBoundary boundary;
     Bits actual_closed, previous_x;
     std::vector<int> rhs;
     size_t contradictions = 0, rhs_updates = 0;
     ReferenceHistoryBoundary(
-            const ReferenceNetwork& parent, const Bits& sector, const ReferenceHistoryLayout* layout = nullptr)
-        : parent(parent), layout(layout), actual_closed(sector.low(parent.closed.size())) {}
+            const ReferenceNetwork& parent, const Bits& sector, const ReferenceHistoryLayout* layout = nullptr,
+            const SamplingIncidence* changes = nullptr)
+        : parent(parent), layout(layout), changes(changes), actual_closed(sector.low(parent.closed.size())) {}
     void toggle(size_t index) {
         auto slot = layout->open_slots[index];
         if(slot == ReferenceHistoryLayout::absent) {
@@ -303,28 +304,29 @@ struct ReferenceHistoryBoundary {
         rhs[index] ^= 1;
         rhs_updates++;
     }
-    void synchronize(const Frame& frame) {
-        if(frame.x == previous_x) return;
-        auto delta = frame.x ^ previous_x;
-        Bits closed_delta;
-        // The projected sampling slice starts with the closed label shifts.
-        // Its layout uses the closed pullback even for entirely affine rows.
-        if(layout && layout->projected) closed_delta = delta.low(parent.closed.size());
-        else xor_lists(closed_delta, parent.closed_images, delta, parent.closed.size());
-        actual_closed ^= closed_delta;
-        if(!rhs.empty()) {
-            auto reached = [&](const std::vector<size_t>& incidence) {
-                for(auto index : incidence) {
+    void synchronize(const QueryInput& input) {
+        if(input.x == previous_x) return;
+        auto delta = input.x ^ previous_x;
+        auto update = [&](size_t label) {
+            actual_closed.flip(label);
+            if(!rhs.empty())
+                for(auto index : layout->closed_incidence[label]) {
                     if(index >= rhs.size()) break;
                     toggle(index);
                 }
-            };
-            closed_delta.each([&](size_t bit) { reached(layout->closed_incidence[bit]); });
-            if(!layout->projected) delta.each([&](size_t bit) {
-                if(bit < layout->physical_incidence.size()) reached(layout->physical_incidence[bit]);
+        };
+        if(changes) {
+            // Each label depends on one symbol, which may serve many labels.
+            const auto& labels = changes->closed;
+            delta.each([&](size_t bit) {
+                for(auto it = labels.begin(bit); it != labels.end(bit); ++it) update(*it);
             });
+        } else {
+            Bits flips;
+            xor_lists(flips, parent.closed_images, delta, parent.closed.size());
+            flips.each(update);
         }
-        previous_x = frame.x;
+        previous_x = input.x;
         boundary.zero = contradictions != 0;
     }
     // Resolve through the echelon rows reached during causal observation.

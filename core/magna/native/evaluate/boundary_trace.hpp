@@ -227,17 +227,17 @@ struct BoundaryTracePlan {
 
     BoundaryResult query(const Assignment& a, const std::vector<Bits>& keep, const std::vector<Bits>& events,
             const std::vector<int>& values, const Bits& x, const Bits& z, bool affine_only, Workspace& ws,
-            bool validated = false, const Frame* shared_frame = nullptr,
-            const QueryOffsets* offsets = nullptr) const {
+            bool validated = false, const QueryInput* supplied = nullptr) const {
         if(!validated) {
             validate_trace_boundary(compiled.plan.physical, keep, events, x, z);
             validate_trace_outcomes(events.size(), values);
         }
         auto network = compile({keep, events, x, z}, !affine_only);
         finish_preparation();
-        auto frame = shared_frame ? *shared_frame : assignment_transport().fault_frame(a.faults, false);
-        return network->evaluate(
-                {frame, offsets}, a.feedback ? a.actual_magic : compiled.plan.magic, values, affine_only, ws, limits, &database);
+        Frame local;
+        if(!supplied) local = assignment_transport().fault_frame(a.faults, false);
+        return network->evaluate(supplied ? *supplied : QueryInput(local),
+                a.feedback ? a.actual_magic : compiled.plan.magic, values, affine_only, ws, limits, &database);
     }
 };
 } // namespace magic_native
