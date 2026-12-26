@@ -267,33 +267,12 @@ struct SignalCheck {
 // CPython's Random is MT19937, and getrandbits(64) joins two outputs, the first as the low word.
 // The stream starts from the object's state, and store() writes the advanced state back,
 // so the object ends where the same number of getrandbits(64) calls would leave it.
-struct PythonRandomState {
+struct PythonRandomStream {
     static constexpr size_t N = 624, M = 397;
-    std::array<uint32_t, N> mt{};
-    size_t index = N;
-    uint32_t next32() {
-        if(index >= N) {
-            for(size_t k = 0; k < N; k++) {
-                uint32_t y = (mt[k] & 0x80000000U) | (mt[(k + 1) % N] & 0x7fffffffU);
-                mt[k] = mt[(k + M) % N] ^ (y >> 1) ^ ((y & 1) ? 0x9908b0dfU : 0U);
-            }
-            index = 0;
-        }
-        uint32_t y = mt[index++];
-        y ^= y >> 11;
-        y ^= (y << 7) & 0x9d2c5680U;
-        y ^= (y << 15) & 0xefc60000U;
-        y ^= y >> 18;
-        return y;
-    }
-    uint64_t next64() {
-        uint64_t low = next32();
-        return low | uint64_t(next32()) << 32;
-    }
-};
-struct PythonRandomStream : PythonRandomState {
     PyObject* owner;
     PyObject* gauss = nullptr;
+    std::array<uint32_t, N> mt{};
+    size_t index = N;
     bool native = false;
     explicit PythonRandomStream(PyObject* rng) : owner(rng) {
         Object module(PyImport_ImportModule("random"));
@@ -328,6 +307,25 @@ struct PythonRandomStream : PythonRandomState {
     ~PythonRandomStream() { Py_XDECREF(gauss); }
     PythonRandomStream(const PythonRandomStream&) = delete;
     PythonRandomStream& operator=(const PythonRandomStream&) = delete;
+    uint32_t next32() {
+        if(index >= N) {
+            for(size_t k = 0; k < N; k++) {
+                uint32_t y = (mt[k] & 0x80000000U) | (mt[(k + 1) % N] & 0x7fffffffU);
+                mt[k] = mt[(k + M) % N] ^ (y >> 1) ^ ((y & 1) ? 0x9908b0dfU : 0U);
+            }
+            index = 0;
+        }
+        uint32_t y = mt[index++];
+        y ^= y >> 11;
+        y ^= (y << 7) & 0x9d2c5680U;
+        y ^= (y << 15) & 0xefc60000U;
+        y ^= y >> 18;
+        return y;
+    }
+    uint64_t next64() {
+        uint64_t low = next32();
+        return low | uint64_t(next32()) << 32;
+    }
     // Writes the state back. A Python error raised earlier is kept, and one raised here is reported only without it.
     bool store() {
 #if PY_VERSION_HEX >= 0x030C0000
@@ -451,8 +449,10 @@ PyObject* advance_file_batch(PyObject*, PyObject* args) {
         try {
             native_work([&]() {
                 SignalCheck signals;
-                const PythonRandomState* state = stream.native ? &stream : nullptr;
-                batch->advance(*owner->run, hooks, diagnostics, count, state, signals);
+                for(size_t j = 0; j < count; j++) {
+                    batch->sample(*owner->run, hooks, diagnostics);
+                    signals();
+                }
                 return 0;
             });
         } catch(...) {

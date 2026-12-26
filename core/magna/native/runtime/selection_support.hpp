@@ -24,16 +24,9 @@ struct SelectionChecks {
         // Give it an independent column until its actual frame is known.
         size_t width = n.traced.clifford.n;
         std::vector<std::pair<size_t, size_t>> releases;
-        size_t first_cut = 0;
         for(size_t j = 0; j < schedule.requests.size(); j++) {
             for(auto output : schedule.requests[j].decision_columns) {
                 const auto& frame = decisions.at(output);
-                // A Pauli shift only translates future reports. A changed
-                // rotation can change which proposal prefixes have support,
-                // so keep that decision if a later proposal may need it.
-                if(schedule.proposals > 1 && j + 1 < schedule.proposal_end &&
-                        (frame.x.size() > n.physical || frame.z.size() > n.physical))
-                    first_cut = j + 1;
                 auto delta = parities(physical, frame.x);
                 if(delta.empty()) continue;
                 delta.each([&](size_t k) { forms[k].first.set(width); });
@@ -59,14 +52,10 @@ struct SelectionChecks {
         // After each callback its translation is in the frame, so its
         // remaining unknown increment is zero. Only test new dependencies.
         for(auto [cut, bit] : releases) {
-            if(cut == schedule.requests.size()) break;
             ends.resize(cut + 1, rows.size());
             insert(Bits::unit(bit), 0, {});
             ends.back() = rows.size();
         }
-        // Earlier checks remain valid at the first safe stopping point.
-        if(ends.size() <= first_cut) ends.resize(first_cut + 1, rows.size());
-        std::fill_n(ends.begin(), first_cut, 0);
     }
     bool can_exclude_after(size_t cut) const {
         return cut < ends.size() && ends[cut] < rows.size();

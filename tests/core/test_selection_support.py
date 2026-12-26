@@ -4,7 +4,7 @@ from math import sqrt
 from random import Random
 import unittest
 
-from magna import ControllerRegistry, ResourceLimit, compile_circuit, parse_circuit, run
+from magna import ControllerRegistry, ResourceLimit, compile_circuit, enumerate_errors, parse_circuit, run
 
 
 class SelectionSupportTests(unittest.TestCase):
@@ -103,6 +103,56 @@ class SelectionSupportTests(unittest.TestCase):
             stats = result if shots == 4 else result['partial_statistics']
             self.assertEqual(stats['estimates']['acceptance'], .25)
 
+    def test_unrelated_feedback_cannot_delay_a_known_check(self):
+        def first(bits, config):
+            self.seen.append(('A', bits[0]))
+            if bits[0]:
+                raise ValueError('unexpected A(1)')
+            return bits
+        def second(bits, config):
+            self.seen.append(('B', bits[0]))
+            return bits
+        self.registry.register('first', first, version='1')
+        self.registry.register('second', second, version='1')
+        text = ('M 3\nDETECTOR rec[-1]\nPOSTSELECT det[0]\nH 0 1\nT 0\nMX 0\n'
+                'DETECTOR rec[-1]\nCONTROL[first] det[1] -> ctrl[0]\nCX ctrl[0] 1\n'
+                'T 1\nMX 1\nDETECTOR rec[-1]\nCONTROL[second] det[2] -> ctrl[1]\nCX ctrl[1] 2')
+        for prefix in ('', 'X 3\n'):
+            with self.subTest(prefix=prefix):
+                self.seen.clear()
+                plan = compile_circuit(parse_circuit(prefix+text, controllers=self.registry),
+                                       task={'outputs': [2]}, options={'max_queries': 1})
+                self.assertEqual(self.seen, [])
+                result = run(plan, shots=2, seed=4, weight_diagnostics_shots=0)
+                self.assertEqual(self.seen, [] if prefix else [('A', 0), ('B', 0)])
+                self.assertEqual(result['completed'], 2 if prefix else 1)
+                self.assertEqual(result['resources']['queries'], 0 if prefix else 1)
+                if prefix:
+                    self.assertEqual(result['status'], 'complete')
+                    self.assertEqual(result['estimates']['acceptance'], 0)
+                    self.assertEqual(plan._execution.state()['support_updates'], 0)
+                else:
+                    self.assertEqual(result['failures'][0]['type'], 'ResourceLimit')
+
+    def test_compilation_prepares_checks_and_symbols_once(self):
+        plan = self.compile('M(1/3) 0\nDETECTOR rec[-1]\nPOSTSELECT det[0]\nH 1\nT 1\nMX 1\n'
+                            'DETECTOR rec[-1]\nCONTROL[parity] det[1] -> ctrl[0]\nCX ctrl[0] 3')
+        self.assertEqual(self.seen, [])
+        self.assertEqual(plan.queries, 0)
+        before = plan._execution.state(True)
+        report = plan.inspect()['compilation']
+        for key in ('proposal_arithmetic_payload_bytes', 'network_arithmetic_payload_bytes'):
+            self.assertEqual(report['resource_summary'][key], before[key])
+        for _ in range(2):
+            result = run(plan, shots=33, seed=4)
+            self.assertEqual(result['resources']['compilation'], report)
+            self.assertEqual(result['completed'], 33)
+            self.assertEqual(result['timings']['compile_seconds'], 0)
+            after = plan._execution.state(True)
+            for key in ('compilations', 'reference_network_preparations', 'compile_seconds',
+                        'proposal_arithmetic_payload_bytes', 'network_arithmetic_payload_bytes'):
+                self.assertEqual(after[key], before[key], key)
+
     def test_exhausted_budget_stops_before_sector_and_decoder(self):
         def fail_on_one(bits, config):
             self.seen.append(bits)
@@ -162,10 +212,10 @@ class SelectionSupportTests(unittest.TestCase):
             'H 0 1\nT 0 1\nMX 0\nDETECTOR rec[-1]\nCONTROL[parity] det[0] -> ctrl[0]\n'
             'POSTSELECT !ctrl[0]\nMX 1\nDETECTOR rec[-1]\nCONTROL[parity] det[1] -> ctrl[1]\nCX ctrl[1] 3',
             controllers=self.registry)
-        # Draws two and seven pass the first decoder. Without diagnostics
-        # the seventh draw must stop before the second decoder. With
+        # The first draw stops after one proposal. The second passes, and
+        # the third needs a query once its first decision is known. With
         # diagnostics even a rejected prefix needs a history mass query.
-        for diagnostics, completed, calls in ((0, 6, 8), (1, 1, 2), (7, 1, 1)):
+        for diagnostics, completed, calls in ((0, 2, [0, 1, 1, 1]), (1, 1, [0, 1]), (7, 1, [0])):
             with self.subTest(diagnostics=diagnostics):
                 self.seen.clear()
                 result = run(circuit, task={'outputs': []}, shots=7, seed=11,
@@ -173,7 +223,19 @@ class SelectionSupportTests(unittest.TestCase):
                 self.assertEqual(result['completed'], completed)
                 self.assertEqual(result['resources']['queries'], 1)
                 self.assertEqual(result['failures'][0]['type'], 'ResourceLimit')
-                self.assertEqual(len(self.seen), calls)
+                self.assertEqual([bit for bit, in self.seen], calls)
+
+    def test_final_decision_can_reject_after_the_last_query(self):
+        circuit = parse_circuit('H 0\nT 0\nMX 0\nDETECTOR rec[-1]\n'
+                                'CONTROL[parity] det[0] -> ctrl[0]\nPOSTSELECT !ctrl[0]', controllers=self.registry)
+        # Only the first and fifth decisions require an acceptance query.
+        result = run(circuit, task={'outputs': []}, shots=5, seed=3, options={'max_queries': 1},
+                     weight_diagnostics_shots=0)
+        self.assertEqual(self.seen, [(1,), (0,), (0,), (0,), (1,)])
+        self.assertEqual(result['completed'], 4)
+        self.assertEqual(result['resources']['queries'], 1)
+        self.assertEqual(result['failures'][0]['type'], 'ResourceLimit')
+        self.assertAlmostEqual(result['partial_statistics']['estimates']['acceptance'], (1-1/sqrt(2))/4)
 
     def test_recovery_does_not_prevent_rejection_before_the_first_call(self):
         physical = parse_circuit('I 3\nM(1) 0\nDETECTOR rec[-1]\nPOSTSELECT det[0]')
@@ -277,6 +339,54 @@ class SelectionSupportTests(unittest.TestCase):
             self.assertAlmostEqual(result['estimates']['acceptance'], first*weight)
         self.assertEqual(lengths, {1, 2})
 
+    def test_stopped_proposal_tree_against_exact_enumeration(self):
+        physical = 'I 0\nM(1/4) 1\nDETECTOR rec[-1]\nPOSTSELECT det[0]'
+        extra = ('\nH 2\nT 2\nMX 2\nDETECTOR rec[-1]\n'
+                 'CONTROL[parity] det[1] -> ctrl[0]\nPOSTSELECT !ctrl[0]')
+        recovery = parse_circuit('H 1\nT 1\nMX 1\nDETECTOR rec[-1]\n'
+                                 'CONTROL[parity] det[0] -> ctrl[0]\nCX ctrl[0] 0', controllers=self.registry)
+        task = dict(task={'outputs': [0]}, ideal_state=parse_circuit('I 0'), recovery=recovery)
+        for delayed in (False, True):
+            circuit = parse_circuit(physical + (extra if delayed else ''), controllers=self.registry)
+            exact = enumerate_errors(circuit, max_weight=1, **task)
+            self.assertEqual(exact['status'], 'complete')
+            totals = exact['totals']
+            self.assertEqual(totals['covered_probability'], 1)
+            for scale in (1, 2):
+                sampling = None if scale == 1 else {'method': 'importance', 'proposal_scale': '2'}
+                plan = compile_circuit(circuit, sampling=sampling, **task)
+                # Noise decides the first stop. Each subsequent MX has a
+                # uniform proposal even though its physical law is biased.
+                q = scale/4
+                leaves = {(): q}
+                if delayed:
+                    leaves.update({(0,): (1-q)/2, (1, 0): (1-q)/4, (1, 1): (1-q)/4})
+                else:
+                    leaves.update({(0,): (1-q)/2, (1,): (1-q)/2})
+                # Visit every leaf and sum with its exact proposal mass.
+                rows = {}
+                for seed in range(128):
+                    self.seen.clear()
+                    draw = run(plan, shots=1, seed=seed)
+                    path = tuple(bit for bit, in self.seen)
+                    self.assertIn(path, leaves)
+                    rows[path] = draw['estimates']
+                    if rows.keys() == leaves.keys():
+                        break
+                self.assertEqual(rows.keys(), leaves.keys())
+                for key in ('acceptance', 'error'):
+                    self.assertAlmostEqual(sum(q*rows[path][key] for path, q in leaves.items()), totals[key], places=13)
+                # Check actual sampling as well as the contribution at each leaf.
+                self.seen.clear()
+                n = 4096
+                result = run(plan, shots=n, seed=417)
+                self.assertEqual(result['completed'], n)
+                expected_calls = sum(len(path)*mass for path, mass in leaves.items())
+                variance = sum((len(path)-expected_calls)**2*mass for path, mass in leaves.items())
+                self.assertAlmostEqual(len(self.seen), n*expected_calls, delta=6*sqrt(n*variance))
+                for key in ('acceptance', 'error'):
+                    self.assertAlmostEqual(result['estimates'][key], totals[key], delta=6*result['standard_errors'][key])
+
     def test_fractional_acceptance_and_independent_decoders(self):
         plan = self.compile('H 0 1 2\nT 0 1\nT_DAG 0 1\nMX 0 1\nM 2\n'
                             'DETECTOR rec[-3]\nDETECTOR rec[-2]\nDETECTOR rec[-1]\nPOSTSELECT det[2]\n'
@@ -308,7 +418,9 @@ class SelectionSupportTests(unittest.TestCase):
             expected = probability*sum(x for x, in self.seen)/64
             self.assertAlmostEqual(result['estimates']['acceptance'], expected)
             self.assertAlmostEqual(result['estimates']['error'], expected)
-            self.assertEqual(plan._execution.state()['reference_network_evaluations']['acceptance'], 64)
+            # Only the Pauli correction shifts the measured flag linearly.
+            evaluations = plan._execution.state()['reference_network_evaluations']
+            self.assertEqual(evaluations['acceptance'], sum(x for x, in self.seen) if probability == 1 else 64)
 
     def test_unselected_requests_and_guarded_faults(self):
         text = ('M(1) 0\nDETECTOR rec[-1]\nCONTROL[parity] det[0] -> ctrl[0]\n'

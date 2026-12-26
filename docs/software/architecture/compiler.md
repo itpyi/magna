@@ -57,7 +57,9 @@ Both keep draws with zero acceptance, and both use the same target overlap.
 
 ## Projecting faults onto queries
 
-On the CPU, the first eligible `run` compiles the effect of faults on the binary inputs of all three networks.
+For eligible CPU tasks, `compile_circuit` prepares the fault map, the input indices of all three networks
+and the schedule of postselection checks before returning.
+The first and subsequent calls to `run` reuse these data. A new seed or query budget requires no recompilation.
 For example, an X just before a T gate and an X just after it can give the same output Pauli.
 Only the first reverses the rotation. Keeping the output Pauli alone would lose that distinction.
 
@@ -98,7 +100,7 @@ Building the table costs time and memory, so a short run can take longer.
 ## Stopping a draw early
 
 On the CPU, `run` can end a draw before any network evaluation, even on tasks without decoders.
-It can also end a draw between decoder calls.
+It can also end a draw immediately after any decoder call, including the last one.
 [Draws stopped early](../sampling.md#draws-stopped-early) lists the tasks this applies to.
 
 The check changes nothing in the reference networks.
@@ -118,13 +120,14 @@ Two checks with the same fault dependence can still have different expected valu
 The sampler tests conditions due at the same point together, one packed word at a time.
 It can test the initial conditions immediately after drawing the faults.
 It then follows one compiled sequence of decoder calls across both files,
-testing newly available conditions before each subsequent call.
+testing newly available conditions after each decision.
 For example, a decision from the last physical decoder may enable a check before the first recovery call.
 Recovery decisions cannot change an earlier `POSTSELECT` flag, so their columns contribute nothing to that check.
-When several decoder calls require proposals for non-affine requests, a decision can also affect a later rotation.
-The sampler waits for any such decisions needed to keep the random stream aligned before it stops.
-If a check fails, no measurement history or later decision can satisfy postselection,
-and the draw ends with zero accepted mass.
+A decision that changes a later rotation can leave an earlier check independent of that decision.
+If a check fails, no measurement history or later decision can satisfy postselection.
+The draw ends with zero acceptance and joint error contributions.
+Once the query budget is exhausted, a decoder can still run if its decision could establish a rejection
+that costs no queries. A requested weight diagnostic can itself require a query for the sampled prefix.
 The conditions are necessary but not sufficient: they do not see a history whose amplitudes cancel.
 Such a draw continues, and the acceptance network gives it zero mass.
 
@@ -132,20 +135,16 @@ The weight of a stopped draw is its noise weight times a history factor.
 That factor is the probability of the sampled part of the history, before postselection, divided by its proposal probability.
 It is one if no history was sampled.
 
-An affine proposal can land on a prefix for which the next proposal has empty support.
-That next proposal consumes no random seed.
-When this is possible, the sampler advances the random stream by replaying the remaining proposals
-through the last non-affine request, without calling the skipped decoders.
-Once the rotation decisions are fixed, the remaining Pauli corrections only translate reported bits.
-They shift the proposal and its sampled word together, leaving the support test unchanged.
-Only the prefix before the stop contributes to weight diagnostics.
+Skipped proposals consume no seeds, even when their support would depend on later feedback.
+Subsequent draws can therefore differ from individual `sample` calls.
+See [seeds and reproducibility](../sampling.md#seeds-and-reproducibility).
 
 ## Reading the inspect report
 
 | Field | Meaning |
 |---|---|
 | `query_families` | The prepared reference networks, grouped by stage: `protocol` for the physical circuit (named `recovery` when the task has a terminal recovery, which is compiled together with it) and `target` for the fidelity network. Each entry names its `purpose` (`acceptance`, `fidelity`, `sampling`, or `sampling_capped` for the `affine_support` view of the sampling network), the number of phase coordinates left after elimination, its nonzero term count, the bound on its decomposition size, its preparation time, its `reference_outcomes` and which resource guarantees were established within the configured limits |
-| `resource_summary` | The largest and the summed decomposition bounds over all prepared networks |
+| `resource_summary` | The largest and summed decomposition bounds and the prepared arithmetic payload in bytes. `network_arithmetic_payload_bytes` includes `proposal_arithmetic_payload_bytes`, which covers the history proposal, caps, checks and any shared symbol table. These counts exclude allocation overhead and temporary workspace. |
 | `compiler_diagnostics` | Per stage: rotation layer sizes, which layer was kept on shared coordinates, phase-copy ancillas, Clifford gate count and path variables (see below) |
 | `sampled_history`, `conditional_noise` | Whether measurement bits are sampled, and whether guarded channels are present |
 | `reference_scope`, `guarded_noise_coverage` | Fixed descriptions of how the prepared networks cover later queries and guarded error channels |

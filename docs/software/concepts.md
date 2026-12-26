@@ -146,7 +146,8 @@ The simulator never substitutes an approximation. See [resource options](options
 
 ## Reproducibility
 
-A fixed package version and seed reproduce a run exactly.
-Different versions may use the random stream differently, so compare runs across versions
-by their physical estimates and uncertainties, not draw by draw.
+With deterministic decoders, the same package version, API, configuration and seed
+reproduce the same completed draws.
+[Early rejection](sampling.md#seeds-and-reproducibility) can change where the next draw starts in the random stream.
+Compare different versions or APIs through physical estimates and uncertainties.
 Results carry fingerprints of the circuit, task, decoder bindings and options.

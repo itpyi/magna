@@ -108,7 +108,7 @@ class BatchReuseTests(unittest.TestCase):
             self.assertEqual(traces[0], traces[1])
             self.assertEqual(traces[0], traces[2])
 
-    def test_skipped_recovery_reserves_the_same_seeds_as_individual_draws(self):
+    def test_skipped_recovery_consumes_only_the_noise_seed(self):
         # A fixed flag can stop a draw before either recovery call.
         # The second call also reads a local decision from the first.
         seen = []
@@ -127,17 +127,22 @@ class BatchReuseTests(unittest.TestCase):
         expected = []
         for _ in range(129):
             seen.clear()
-            draw = plan.sample(reference)
+            full = Random()
+            full.setstate(reference.getstate())
+            draw = plan.sample(full)
             self.assertEqual(len(seen), 2)
             if draw['acceptance']:
                 expected.extend(seen)
+                reference.setstate(full.getstate())
+            else:
+                reference.getrandbits(64)
         self.assertTrue(0 < len(expected) < 258)
         seen.clear()
         self.assertEqual(batch(plan, batched, 129)['completed'], 129)
         self.assertEqual(seen, expected)
         self.assertEqual(batched.getstate(), reference.getstate())
 
-    def test_skipped_recovery_keeps_the_stream_after_an_interference_zero(self):
+    def test_skipped_recovery_never_probes_interference_zeros(self):
         calls = []
         def parity(bits, config):
             calls.append(bits)
@@ -146,29 +151,26 @@ class BatchReuseTests(unittest.TestCase):
         registry.register('parity', parity, version='1')
         physical = parse_circuit('I 0\nM(1/2) 1\nDETECTOR rec[-1]\nPOSTSELECT det[0]')
         # The first proposal can land outside every term's support.
-        # In that case the second request uses no seed, even on a rejected draw.
         recovery = (
             'H 1 2 3 4\nCCZ 1 2 3\nCCZ 1 2 4\nCCZ 1 3 4\nH 1 2 3 4\nM 1 2 3 4\n'
             'DETECTOR rec[-1]\nDETECTOR rec[-2]\nDETECTOR rec[-3]\nDETECTOR rec[-4]\n'
             'CONTROL[parity] det[0] det[1] det[2] det[3] -> ctrl[0]\nCX ctrl[0] 0\n'
             'H 5\n{}T 5\nMX 5\nDETECTOR rec[-1]\nCONTROL[parity] det[-1] -> ctrl[1]\nCX ctrl[1] 0')
-        # A decision affecting a later rotation must be available for replay.
         for feedback in ('', 'CX ctrl[0] 5\n'):
             terminal = parse_circuit(recovery.format(feedback), controllers=registry)
             plan = compile_circuit(physical, task={'outputs': [0]}, recovery=terminal, ideal_state=parse_circuit('I 0'))
-            for shots in (1, 3, 65):
-                with self.subTest(feedback=feedback, shots=shots):
-                    reference, batched = Random(4), Random(4)
-                    draws = [plan.sample(reference) for _ in range(shots)]
-                    self.assertEqual(draws[0]['weight_scientific'], (0, 0))
-                    calls.clear()
-                    summary = batch(plan, batched, shots)
-                    if shots == 1:
-                        self.assertEqual(len(calls), int(bool(feedback)))
-                    self.assertEqual(batched.getstate(), reference.getstate())
-                    expected = file_hooks.summary(draws)
-                    for key in ('estimates', 'standard_errors'):
-                        self.assertEqual(summary[key], expected[key])
+            with self.subTest(feedback=feedback):
+                batched, expected = Random(4), Random(4)
+                expected.getrandbits(64)
+                calls.clear()
+                summary = batch(plan, batched, 1)
+                self.assertEqual(calls, [])
+                self.assertEqual(plan._execution.state()['support_updates'], 0)
+                self.assertEqual(batched.getstate(), expected.getstate())
+                self.assertEqual(summary['completed'], 1)
+                self.assertEqual(summary['estimates']['acceptance'], 0)
+                self.assertEqual(summary['estimates']['error'], 0)
+                self.assertEqual(plan.sample(Random(4))['weight_scientific'], (0, 0))
 
     def test_dense_rotation_columns_respect_the_projection_budget(self):
         circuit = parse_circuit('H 0\nREPEAT 256 {\nX_ERROR(1/10) 0\nT 0\n}\n'
@@ -179,13 +181,39 @@ class BatchReuseTests(unittest.TestCase):
                 plan = compile_circuit(circuit, task={'outputs': []}, options={'max_table_bytes': budget})
                 before = plan._execution.state(True)['proposal_arithmetic_payload_bytes']
                 result = run(plan, shots=33, seed=4)
-                added = plan._execution.state(True)['proposal_arithmetic_payload_bytes'] - before
-                self.assertLessEqual(added, budget)
-                sizes.append(added)
+                self.assertEqual(plan._execution.state(True)['proposal_arithmetic_payload_bytes'], before)
+                self.assertLessEqual(before, budget)
+                sizes.append(before)
                 rng = Random(4)
                 expected = file_hooks.summary([plan.sample(rng) for _ in range(33)])
                 self.assertEqual(result['estimates'], expected['estimates'])
         self.assertLess(sizes[0], sizes[1])
+        for index, budget in enumerate((8192, 65536)):
+            plan.options['max_table_bytes'] = budget
+            updated = run(plan, shots=33, seed=4)
+            self.assertEqual(updated['estimates'], expected['estimates'])
+            report = updated['resources']['compilation']
+            self.assertEqual(report['status'], 'complete')
+            self.assertEqual(report['resource_summary']['proposal_arithmetic_payload_bytes'], sizes[index])
+            self.assertGreater(updated['timings']['compile_seconds'], 0)
+            plan.options['max_queries'] = 200 + index
+            self.assertEqual(run(plan, shots=33, seed=4)['timings']['compile_seconds'], 0)
+
+    def test_failed_reconfiguration_discards_old_report_and_can_recover(self):
+        plan = compile_circuit(parse_circuit('H 0\nT 0\nH 0\nM 0'), task={'outputs': [0]},
+                               ideal_state=parse_circuit('I 0'))
+        original = dict(plan.options)
+        expected = run(plan, shots=2, seed=1)
+        plan.options.update(max_quotient_rank=0, max_terms=0)
+        failed = run(plan, shots=2, seed=1)
+        self.assertEqual(failed['completed'], 0)
+        self.assertEqual(failed['failures'][0]['phase'], 'preparation')
+        self.assertEqual(failed['resources']['compilation']['status'], 'failed')
+        self.assertNotIn('resource_summary', failed['resources']['compilation'])
+        plan.options = original
+        recovered = run(plan, shots=2, seed=1)
+        self.assertEqual(recovered['estimates'], expected['estimates'])
+        self.assertEqual(recovered['resources']['compilation']['status'], 'complete')
 
     def test_chunked_batches_preserve_the_stream_and_cached_gaussian(self):
         summaries, states = [], []

@@ -10,40 +10,11 @@ struct FileBatch {
     HistoryEfficiency efficiency;
     std::vector<std::vector<int>> records;
     // Storage reused by sample(); it carries nothing from one draw to the next.
+    Bits symbols;
     std::vector<std::optional<ScientificValue>> row;
     size_t count() const { return values.count; }
-    // Preview only a native stream. Advance the live stream at the original
-    // draw and branch sites, including on decoder errors or budget stops.
-    template<class Stream, class Check>
-    void advance(CompiledExperiment& run, const ExecutionHooks& hooks, bool diagnostics, size_t count,
-            const Stream* stream, Check& check) {
-        if(!count) return;
-        run.prepare_batch();
-        if(!stream || !run.symbol_plan || run.noise.categories.empty() || count == 1) {
-            for(size_t j = 0; j < count; j++) {
-                sample(run, hooks, diagnostics);
-                check();
-            }
-            return;
-        }
-        const size_t branches = run.observation.proposals + !run.sector_support.columns.empty();
-        std::vector<BatchDraw> block(std::min(count, size_t(32)));
-        while(count) {
-            auto preview = *stream;
-            auto n = std::min(count, block.size());
-            for(size_t j = 0; j < n; j++) {
-                block[j].sample(run.noise, run.symbol_plan->faults, preview.next64());
-                for(size_t k = 0; k < branches; k++) preview.next64();
-            }
-            for(size_t j = 0; j < n; j++) {
-                sample(run, hooks, diagnostics, &block[j]);
-                check();
-            }
-            count -= n;
-        }
-    }
-    void sample(CompiledExperiment& run, const ExecutionHooks& hooks, bool diagnostics, BatchDraw* ready = nullptr) {
-        auto result = run.sample_batch(hooks, diagnostics, ready);
+    void sample(CompiledExperiment& run, const ExecutionHooks& hooks, bool diagnostics) {
+        auto result = run.sample_batch(hooks, diagnostics, symbols);
         HistoryContribution computed;
         const auto* contribution = result.unit_contribution.get();
         row.clear();

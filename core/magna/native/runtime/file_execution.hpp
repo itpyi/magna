@@ -171,20 +171,6 @@ struct FrameTable {
         bytes = 0;
     }
 };
-// The noise sampler alone chooses alternatives and accounts for likelihoods.
-// Stream those choices into the map without materializing a fault list.
-struct BatchDraw {
-    uint64_t seed = 0;
-    Bits symbols;
-    NoiseCounts counts;
-    void sample(const FileNoisePlan& noise, const FaultMap& map, uint64_t value) {
-        seed = value;
-        map.start(symbols);
-        counts = sample_categories(noise, seed, true, [&](size_t site, int64_t choice) {
-            map.fault(symbols, site, size_t(choice));
-        });
-    }
-};
 struct ExecutionHooks {
     std::function<uint64_t()> seed;
     std::function<std::vector<int>(const std::string&, size_t, const std::vector<int>&, size_t)> controller;
@@ -243,7 +229,7 @@ struct CompiledExperiment {
     FrameTable frames;
     // Scratch storage of the per-draw reference queries, which call nothing outside the kernel while they run.
     Workspace workspace;
-    bool complete = false, batch_ready = false;
+    bool complete = false;
     bool nonlinear() const {
         return !source.controls.callbacks.empty() ||
                 (source.recovery_controls && !source.recovery_controls->callbacks.empty());
@@ -318,6 +304,7 @@ struct CompiledExperiment {
                 this->source.recovery_controls ? &*this->source.recovery_controls : nullptr, this->task.boundaries);
     }
     void prepare() {
+        if(complete) return;
         prepare_target_normalization();
         auto stage = source.stage("recovery");
         std::shared_ptr<FileBoundary> engine, target;
@@ -381,6 +368,20 @@ struct CompiledExperiment {
                 }
             }
             engine->plan->finish_preparation();
+        }
+        // The map and the release schedule depend only on this task and
+        // its compiled networks. Only aggregate CPU draws use them.
+        if((!history || proposal) && source.guarded_ids.empty() && task.boundaries.sample_records.empty()) {
+            auto tick = std::chrono::steady_clock::now();
+            if(!task.outcomes.empty() && observation.every_call_observes())
+                selection_checks = SelectionChecks(*engine->reference_networks.at("acceptance"),
+                        engine->decision_frames, observation);
+            if(noise.actions.size() || (!history && !task.outcomes.empty())) {
+                symbol_plan = SymbolCompiler::compile(*engine, target.get(), noise, task.boundaries, observation,
+                        selection_checks);
+                if(symbol_plan) selection_checks = {};
+            }
+            context.compile_seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - tick).count();
         }
         complete = true;
     }
@@ -585,7 +586,6 @@ public:
         if(key(limits) != key(updated)) {
             history.reset();
             observation = {};
-            batch_ready = false;
             selection_checks = {};
             symbol_plan.reset();
             proposal = false;
@@ -783,7 +783,6 @@ private:
         bool supplied;
         const SelectionChecks* checks = nullptr;
         Bits* symbols = nullptr;
-        std::optional<size_t> rejected_at;
         HistoryResult result;
         NoiseActions candidates;
         // Per inserted observation row: its reported bit and its reduced value
@@ -801,10 +800,8 @@ private:
 
         bool stop_before(size_t cut, bool diagnostics) {
             const auto* packed = symbols ? &run.symbol_plan->checks : nullptr;
-            if(packed ? packed->excludes(*symbols, cut) : checks && checks->excludes(protocol_assignment.frame, cut)) {
-                rejected_at = cut;
+            if(packed ? packed->excludes(*symbols, cut) : checks && checks->excludes(protocol_assignment.frame, cut))
                 return true;
-            }
             // Continuing requires an acceptance query unless a later check
             // can reject. With diagnostics even that prefix needs a mass query.
             if(run.limits.queries) {
@@ -833,29 +830,12 @@ private:
             }
             if(run.proposal) result.proposal_denominator = Integer(1);
         }
-        void advance_skipped(size_t next) {
-            const auto& schedule = run.observation;
-            if(schedule.proposals <= 1 || next >= schedule.proposal_end) {
-                if(!next && !run.sector_support.columns.empty()) hooks.seed();
-                if(next < schedule.proposal_end) hooks.seed();
-                return;
-            }
-            // Replay only the proposals, without calling skipped decoders.
-            // SelectionChecks has kept any decisions that change rotations.
-            // Remaining report translations shift the proposal base and the
-            // sampled word together, leaving the next support test unchanged.
-            if(!next) {
-                prepare_sector_draw();
-                prepare_session();
-            }
-            for(size_t j = next; j < schedule.proposal_end; j++) inputs(schedule.requests[j], {});
-        }
         void prepare_sector_draw() {
             if(!run.sector_rows.empty()) {
                 size_t dimension = run.sector_support.columns.size();
                 Bits coordinates;
                 sampled_mass.power = -int64_t(dimension);
-                if(result.proposal_denominator && !rejected_at)
+                if(result.proposal_denominator)
                     *result.proposal_denominator = result.proposal_denominator->shift(dimension);
                 if(dimension) {
                     Ket uniform;
@@ -903,7 +883,7 @@ private:
                     // its final zero weight remains in the average, without redraw.
                     if(!support.zero) {
                         auto dimension = support.columns.size();
-                        if(!rejected_at) *result.proposal_denominator = result.proposal_denominator->shift(dimension);
+                        *result.proposal_denominator = result.proposal_denominator->shift(dimension);
                         support.linear.resize(dimension);
                         support.upper.resize(dimension);
                         support.power = -2 * int64_t(dimension);
@@ -980,13 +960,12 @@ private:
             }
             if(!added.empty()) protocol_assignment.append(engine->plan->compiled.plan, engine->pack(added, {}).faults);
         }
-        void observe(bool diagnostics) {
-            if(stop_before(0, diagnostics)) return;
+        bool observe(bool diagnostics) {
+            if(stop_before(0, diagnostics)) return false;
             prepare_sector_draw();
             prepare_session();
             const auto& requests = run.observation.requests;
             for(size_t cut = 0; cut < requests.size(); cut++) {
-                if(cut && stop_before(cut, diagnostics)) return;
                 const auto& request = requests[cut];
                 if(request.kind == ObservationRequest::Kind::Records) {
                     result.samples = inputs(request, std::vector<int>(request.outputs.size()));
@@ -1019,13 +998,15 @@ private:
                     if(symbols) run.symbol_plan->faults.feedback(*symbols, column);
                     else protocol_assignment.apply(engine->decision_frames[column]);
                 }
+                if(stop_before(cut + 1, diagnostics)) return false;
             }
+            return true;
         }
         HistoryResult finish(bool diagnostics, bool pending_weight) {
             const auto& schedule = run.observation;
-            observe(diagnostics);
+            const bool complete = observe(diagnostics);
             result.sampled_parities = observed.size();
-            if(rejected_at) {
+            if(!complete) {
                 run.context.check_time(run.limits);
                 run.zero_outputs(result.masses);
                 // The omitted suffix sums to one conditionally. Before the
@@ -1033,7 +1014,6 @@ private:
                 if(diagnostics)
                     result.masses.history = session ? run.history_mass(*session,
                             run.sampling_input(protocol_assignment.frame, symbols)) : Scalar(1);
-                advance_skipped(*rejected_at);
             } else if(run.history)
                 result.masses = run.evaluate(result.noise, values, recovery_values, {}, observed, sector,
                         session ? &*session : nullptr, &schedule.rows, &schedule.coordinates,
@@ -1064,49 +1044,22 @@ public:
         draw_state.initialize();
         return draw_state.finish(true, false);
     }
-    // Only aggregate CPU sampling can omit an impossible suffix. A noiseless
-    // decoder task can use selection checks even without a projection table.
-    void prepare_batch() {
-        if(!complete) prepare();
-        if(batch_ready || (history && !proposal) || !source.guarded_ids.empty() ||
-                !task.boundaries.sample_records.empty()) return;
-        auto tick = std::chrono::steady_clock::now();
-        auto engine = plans.prepared.at(source.stage("recovery"));
-        if(!task.outcomes.empty() && observation.every_call_observes())
-            selection_checks = SelectionChecks(*engine->reference_networks.at("acceptance"),
-                    engine->decision_frames, observation);
-        if(noise.actions.size() || (!history && !task.outcomes.empty())) {
-            auto target = source.target ? plans.prepared.at("target").get() : nullptr;
-            symbol_plan = SymbolCompiler::compile(*engine, target, noise, task.boundaries, observation, selection_checks);
-            if(symbol_plan) selection_checks = {};
-        }
-        batch_ready = true;
-        context.compile_seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - tick).count();
-    }
     // Aggregate-only draw. The likelihood of a zero row and the unselected
     // mass under an affine proposal are never exposed to single-draw callers.
-    HistoryResult sample_batch(const ExecutionHooks& hooks, bool diagnostics, BatchDraw* ready = nullptr) {
-        if(!ready) prepare_batch();
+    HistoryResult sample_batch(const ExecutionHooks& hooks, bool diagnostics, Bits& symbols) {
         CausalSample draw_state(*this, hooks, false);
-        BatchDraw local;
         NoiseCounts counts;
         if(!selection_checks.rows.empty()) draw_state.checks = &selection_checks;
         const bool pending = !diagnostics && !noise.factor_powers.empty();
         if(symbol_plan) {
-            // A zero support prefix can consume fewer seeds than the schedule
-            // predicts. Only the live stream may select a draw.
-            if(noise.categories.empty()) {
-                symbol_plan->faults.start(local.symbols);
-                draw_state.symbols = &local.symbols;
-            } else {
-                auto seed = hooks.seed();
-                if(!ready || ready->seed != seed) {
-                    local.sample(noise, symbol_plan->faults, seed);
-                    ready = &local;
-                }
-                draw_state.symbols = &ready->symbols;
-                if(pending) counts = std::move(ready->counts);
-                else ready->counts.complete(noise, draw_state.result.noise);
+            const auto& map = symbol_plan->faults;
+            map.start(symbols);
+            draw_state.symbols = &symbols;
+            if(!noise.categories.empty()) {
+                counts = sample_categories(noise, hooks.seed(), true, [&](size_t site, int64_t choice) {
+                    map.fault(symbols, site, size_t(choice));
+                });
+                if(!pending) counts.complete(noise, draw_state.result.noise);
             }
         } else draw_state.result.noise = draw(hooks, pending ? &counts : nullptr);
         draw_state.initialize();

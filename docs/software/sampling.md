@@ -131,8 +131,8 @@ What this means for your run:
   A stopped draw counts no evaluation, so `resources.queries` can be lower
   and a run limited by `max_queries` can complete more draws.
 - **Run time** falls most when postselection rejects many draws.
-  The first call for a compiled circuit can take slightly longer because `run` tries to build a
-  [table of fault effects](architecture/compiler.md#projecting-faults-onto-queries).
+  Preparing the [table of fault effects](architecture/compiler.md#projecting-faults-onto-queries)
+  can increase compilation time. All runs of the same compiled task reuse it.
 
 The test does not find every rejected draw. A draw can pass it and still have zero acceptance,
 for example because of quantum interference; `run` then evaluates it as usual.
@@ -145,8 +145,8 @@ for example because of quantum interference; `run` then evaluates it as usual.
 Faults, reported flips and earlier decisions can contradict a `POSTSELECT` condition
 whatever the remaining decoders return.
 With `affine_support`, CPU `run` treats the physical circuit and recovery as one sequence of decoder calls.
-If a check fails, it counts the draw as rejected and can skip the remaining calls.
-It keeps any decisions needed to determine how many random numbers later proposals consume.
+It tests each condition as soon as the relevant faults and decisions are known.
+A failed check ends the draw immediately. The remaining calls and history proposals consume no randomness.
 For example, the last decoder decision in the physical circuit can rule out postselection
 before the first recovery decoder runs.
 
@@ -162,9 +162,9 @@ What this means for your run:
 
 - **Estimates** of acceptance and joint error remain unbiased. Skipped draws count toward `shots` and stay in the averages with zero accepted mass.
   The conditional error is a ratio of these two, so it can be biased at finite sample sizes, with or without skipped calls.
-- **Fixed seeds** give the same acceptance and error estimates as drawing one at a time with the same random stream
-  when decoders depend only on their inputs and configuration and both runs complete the same draws.
-  This includes histories where interference leaves a later proposal with empty support.
+- **Fixed seeds** reproduce a [run with the same settings](#seeds-and-reproducibility).
+  After a skipped proposal, later faults, histories and estimates can differ from repeated
+  `CompiledCircuit.sample` calls with the same initial seed.
 - **Resources**: the prepared networks and their [representation ranks](architecture/compiler.md#reading-the-inspect-report) stay the same.
   The number of evaluations during the run, `resources.queries`, can be lower.
 - **Run time** falls most when many draws are stopped and the decoders are slow. When few are stopped, expect about the same time.
@@ -299,6 +299,11 @@ A failed pilot reports `status: "failed"`; an inconclusive one `status: "inconcl
 
 ## Seeds and reproducibility
 
-The same package version and seed reproduce faults, histories and decoder calls exactly.
-Changing the version can change the seeded stream even when the physical distribution is unchanged,
-so compare versions through estimates and uncertainties, not individual draws.
+For deterministic decoders, use the same package version, API, configuration and seed
+to reproduce faults, sampled histories and decoder calls for the same completed draws.
+Changing the internal batch size or progress interval leaves the sequence within CPU `run` unchanged.
+
+A stopped draw leaves unused random numbers for the next draw.
+An individual `CompiledCircuit.sample` call follows the full history, so its next draw can start at a different point.
+Versions can also consume randomness differently.
+Compare acceptance and joint error across versions or APIs using their estimates and standard errors.

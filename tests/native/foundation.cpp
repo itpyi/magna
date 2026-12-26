@@ -1331,6 +1331,7 @@ int main() {
             IdealTarget target(parse_circuit("H 0\nT 0\n", "target", {}, 100), 1);
             CompiledExperiment run(FileSource(circuit, {0}, {}, target), task, law, {}, {});
             run.prepare();
+            require(run.symbol_plan && run.context.queries == 0, "task preparation includes fault symbols");
             if(!feedback) {
                 // Compile the target afresh, without the protocol prefix. Its
                 // rotation coordinates and fault images now belong to it alone.
@@ -1341,6 +1342,9 @@ int main() {
                 independent->plan->finish_preparation();
                 require(!independent->plan->compiled.plan.continuation, "independent target transport");
                 run.plans.prepared["target"] = independent;
+                auto protocol = run.plans.prepared.at(run.source.stage("recovery"));
+                run.symbol_plan = SymbolCompiler::compile(*protocol, independent.get(), run.noise, task.boundaries,
+                        run.observation, {});
             }
             std::set<int64_t> choices;
             std::vector<std::vector<int>> inputs;
@@ -1350,6 +1354,8 @@ int main() {
                 require(count == 1, "one feedback bit");
                 return std::vector<int>{int(std::count(bits.begin(), bits.end(), 1) % 2)};
             };
+            Bits symbols;
+            auto* compiled = run.symbol_plan.get();
             for(uint64_t seed = 0; seed < 256; seed++) {
                 uint64_t next = seed;
                 replay_hooks.seed = [&]() { return next++; };
@@ -1360,7 +1366,8 @@ int main() {
                 auto end = next;
                 inputs.clear();
                 next = seed;
-                auto projected = run.sample_batch(replay_hooks, true);
+                auto projected = run.sample_batch(replay_hooks, true, symbols);
+                require(run.symbol_plan.get() == compiled, "symbol plan reused across draws");
                 require(run.symbol_plan && end == next && reports == inputs, "projected causal replay");
                 require(reference.noise.weight.n == projected.noise.weight.n &&
                                 reference.noise.weight.d == projected.noise.weight.d &&
