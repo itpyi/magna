@@ -32,6 +32,10 @@ A running query is not interrupted, so a run can overshoot `max_seconds` by one 
 `max_queries` and `max_seconds` count from the start of each `run` call; when `run` also compiles,
 the count includes that preparation.
 Once a run has used its last query, it can still complete draws that need no further evaluation.
+On the CPU, if a draw must use another query, sampling stops before the next decoder call.
+If a decoder can still establish rejection without a query, it may run.
+During [weight diagnostics](sampling.md#weight-diagnostics), rejection after a decoder call
+requires a query for the mass of the sampled prefix.
 The time limit still applies to these draws.
 
 The optional [CPU fault projection table](architecture/compiler.md#projecting-faults-onto-queries)

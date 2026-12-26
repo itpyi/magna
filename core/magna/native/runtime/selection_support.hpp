@@ -68,6 +68,9 @@ struct SelectionChecks {
         if(ends.size() <= first_cut) ends.resize(first_cut + 1, rows.size());
         std::fill_n(ends.begin(), first_cut, 0);
     }
+    bool can_exclude_after(size_t cut) const {
+        return cut < ends.size() && ends[cut] < rows.size();
+    }
     bool excludes(const Frame& frame, size_t cut) const {
         if(cut >= ends.size()) return false;
         for(size_t j = cut ? ends[cut - 1] : 0; j < ends[cut]; j++)
@@ -109,6 +112,9 @@ struct SymbolChecks {
             for(const auto& entry : words) tests.push_back(entry.second);
             ends.push_back(tests.size());
         }
+    }
+    bool can_exclude_after(size_t cut) const {
+        return (cut < impossible && impossible != SIZE_MAX) || (cut < ends.size() && ends[cut] < tests.size());
     }
     bool excludes(const Bits& bits, size_t cut) const {
         if(cut >= impossible) return true;

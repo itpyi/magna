@@ -799,9 +799,19 @@ private:
         CausalSample(CompiledExperiment& run, const ExecutionHooks& hooks, bool supplied)
             : run(run), hooks(hooks), supplied(supplied) {}
 
-        bool excluded(size_t cut) const {
-            if(symbols) return run.symbol_plan->checks.excludes(*symbols, cut);
-            return checks && checks->excludes(protocol_assignment.frame, cut);
+        bool stop_before(size_t cut, bool diagnostics) {
+            const auto* packed = symbols ? &run.symbol_plan->checks : nullptr;
+            if(packed ? packed->excludes(*symbols, cut) : checks && checks->excludes(protocol_assignment.frame, cut)) {
+                rejected_at = cut;
+                return true;
+            }
+            // Continuing requires an acceptance query unless a later check
+            // can reject. With diagnostics even that prefix needs a mass query.
+            if(run.limits.queries) {
+                bool later = packed ? packed->can_exclude_after(cut) : checks && checks->can_exclude_after(cut);
+                if(diagnostics || !later) run.context.check(run.limits);
+            }
+            return false;
         }
         void initialize() {
             // Supplied draws are candidates, as in exact categorical enumeration.
@@ -822,12 +832,6 @@ private:
                 engine->transport_noise(run.noise.actions, result.noise.drawn, protocol_assignment.frame);
             }
             if(run.proposal) result.proposal_denominator = Integer(1);
-            if(excluded(0)) {
-                rejected_at = 0;
-                return;
-            }
-            prepare_sector_draw();
-            prepare_session();
         }
         void advance_skipped(size_t next) {
             const auto& schedule = run.observation;
@@ -915,6 +919,9 @@ private:
                     run.context.reference_network_evaluations["sampling"]++;
                     run.context.kernel_seconds +=
                             std::chrono::duration<double>(std::chrono::steady_clock::now() - tick).count();
+                    // An exact marginal can use the last query. This path
+                    // still needs acceptance whatever the decoder returns.
+                    if(run.limits.queries) run.context.check(run.limits);
                     if(hooks.branch) {
                         word = hooks.branch(marginal.terms, pending);
                         sampled_mass = ProbabilityMarginal{marginal.terms, pending}.value(word);
@@ -973,14 +980,13 @@ private:
             }
             if(!added.empty()) protocol_assignment.append(engine->plan->compiled.plan, engine->pack(added, {}).faults);
         }
-        void observe() {
+        void observe(bool diagnostics) {
+            if(stop_before(0, diagnostics)) return;
+            prepare_sector_draw();
+            prepare_session();
             const auto& requests = run.observation.requests;
             for(size_t cut = 0; cut < requests.size(); cut++) {
-                // Cut zero was checked before sampling the sector.
-                if(cut && excluded(cut)) {
-                    rejected_at = cut;
-                    return;
-                }
+                if(cut && stop_before(cut, diagnostics)) return;
                 const auto& request = requests[cut];
                 if(request.kind == ObservationRequest::Kind::Records) {
                     result.samples = inputs(request, std::vector<int>(request.outputs.size()));
@@ -1017,7 +1023,7 @@ private:
         }
         HistoryResult finish(bool diagnostics, bool pending_weight) {
             const auto& schedule = run.observation;
-            if(!rejected_at) observe();
+            observe(diagnostics);
             result.sampled_parities = observed.size();
             if(rejected_at) {
                 run.context.check_time(run.limits);
@@ -1050,6 +1056,9 @@ private:
 public:
     HistoryResult sample(const ExecutionHooks& hooks, std::optional<ActualNoise> supplied = {}) {
         if(!complete) prepare();
+        // Individual draws always evaluate acceptance. Check before taking
+        // even the noise seed from the caller's stream.
+        if(limits.queries) context.check(limits);
         CausalSample draw_state(*this, hooks, bool(supplied));
         draw_state.result.noise = supplied ? std::move(*supplied) : draw(hooks);
         draw_state.initialize();

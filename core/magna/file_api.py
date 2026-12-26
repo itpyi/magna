@@ -378,8 +378,11 @@ def _format_weight_summary(result, schedule, history_sampler):
         likelihood_ratio=1 if schedule.sampling['method'] == 'physical' else None,
         ess_scope='noise weights only; not a guarantee of error-rate precision')
     if history_sampler == 'affine_support':
-        result.update(convention='original-noise likelihood ratio times complete history mass / history proposal probability',
-                      likelihood_ratio=None, ess_scope='complete importance weights; not a guarantee of target-fidelity precision')
+        result.update(convention=('original-noise likelihood ratio times history mass / history proposal probability '
+                                  '(both history terms use only the sampled prefix on early rejection)'),
+                      likelihood_ratio=None,
+                      ess_scope=('importance weights for noise and history (sampled prefix on early rejection). '
+                                 'ESS does not guarantee target-fidelity precision.'))
     return result
 
 

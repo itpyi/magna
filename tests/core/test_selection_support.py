@@ -4,7 +4,7 @@ from math import sqrt
 from random import Random
 import unittest
 
-from magna import ControllerRegistry, compile_circuit, parse_circuit, run
+from magna import ControllerRegistry, ResourceLimit, compile_circuit, parse_circuit, run
 
 
 class SelectionSupportTests(unittest.TestCase):
@@ -103,22 +103,82 @@ class SelectionSupportTests(unittest.TestCase):
             stats = result if shots == 4 else result['partial_statistics']
             self.assertEqual(stats['estimates']['acceptance'], .25)
 
+    def test_exhausted_budget_stops_before_sector_and_decoder(self):
+        def fail_on_one(bits, config):
+            self.seen.append(bits)
+            if bits[0]:
+                raise ValueError('unexpected callback')
+            return bits
+        self.registry.register('fail_on_one', fail_on_one, version='1')
+        for decoder, task, sampler, budget, seed in (
+                ('fail_on_one', {'outputs': []}, 'affine_support', 2, 11),
+                ('parity', {'outputs': [1]}, 'exact_marginal', 1, 9),
+                ('parity', {'outputs': [1], 'sample_records': [0]}, 'exact_marginal', 1, 9)):
+            circuit = parse_circuit(f'H 0\nM 0\nDETECTOR rec[-1]\nCONTROL[{decoder}] det[0] -> ctrl[0]\n'
+                                    'CX ctrl[0] 1', controllers=self.registry)
+            options = {'history_sampler': sampler, 'max_queries': budget}
+            with self.subTest(api='run', sampler=sampler, task=task):
+                self.seen.clear()
+                result = run(circuit, task=task, options=options, shots=2, seed=seed)
+                self.assertEqual(result['completed'], 1)
+                self.assertEqual(result['resources']['queries'], budget)
+                self.assertEqual(result['failures'][0]['type'], 'ResourceLimit')
+                self.assertEqual(self.seen, [(0,)])
+            with self.subTest(api='sample', sampler=sampler, task=task):
+                self.seen.clear()
+                plan = compile_circuit(circuit, task=task, options=options)
+                rng = Random(seed)
+                plan.sample(rng)
+                state = rng.getstate()
+                with self.assertRaisesRegex(ResourceLimit, 'max_queries'):
+                    plan.sample(rng)
+                self.assertEqual(rng.getstate(), state)
+                self.assertEqual(self.seen, [(0,)])
+
+    def test_individual_draw_checks_budget_before_drawing_noise(self):
+        plan = compile_circuit(parse_circuit('X_ERROR(1/2) 0\nM 0'), task={'outputs': []},
+                               options={'max_queries': 1})
+        rng = Random(11)
+        plan.sample(rng)
+        state = rng.getstate()
+        with self.assertRaisesRegex(ResourceLimit, 'max_queries'):
+            plan.sample(rng)
+        self.assertEqual(rng.getstate(), state)
+
+    def test_last_query_used_for_decoder_input(self):
+        # The exact marginal consumes the budget. Acceptance still needs a
+        # query regardless of the bit drawn or the decoder's response.
+        circuit = parse_circuit('H 0\nT 0\nMX 0\nDETECTOR rec[-1]\n'
+                                'CONTROL[parity] det[0] -> ctrl[0]\nCX ctrl[0] 1', controllers=self.registry)
+        result = run(circuit, task={'outputs': [1]}, shots=1, seed=5,
+                     options={'history_sampler': 'exact_marginal', 'max_queries': 1})
+        self.assertEqual(result['completed'], 0)
+        self.assertEqual(result['resources']['queries'], 1)
+        self.assertEqual(result['failures'][0]['type'], 'ResourceLimit')
+        self.assertEqual(self.seen, [])
+
     def test_rejection_after_a_decoder_can_also_cost_no_queries(self):
         circuit = parse_circuit(
             'H 0 1\nT 0 1\nMX 0\nDETECTOR rec[-1]\nCONTROL[parity] det[0] -> ctrl[0]\n'
             'POSTSELECT !ctrl[0]\nMX 1\nDETECTOR rec[-1]\nCONTROL[parity] det[1] -> ctrl[1]\nCX ctrl[1] 3',
             controllers=self.registry)
-        # Only draw two passes the first decoder. Without diagnostics the
-        # rejected prefixes need support updates but no history mass query.
-        result = run(circuit, task={'outputs': []}, shots=6, seed=11,
-                     options={'max_queries': 1}, weight_diagnostics_shots=0)
-        self.assertEqual(result['completed'], 6)
-        self.assertEqual(result['resources']['queries'], 1)
-        self.assertEqual(len(self.seen), 7)
+        # Draws two and seven pass the first decoder. Without diagnostics
+        # the seventh draw must stop before the second decoder. With
+        # diagnostics even a rejected prefix needs a history mass query.
+        for diagnostics, completed, calls in ((0, 6, 8), (1, 1, 2), (7, 1, 1)):
+            with self.subTest(diagnostics=diagnostics):
+                self.seen.clear()
+                result = run(circuit, task={'outputs': []}, shots=7, seed=11,
+                             options={'max_queries': 1}, weight_diagnostics_shots=diagnostics)
+                self.assertEqual(result['completed'], completed)
+                self.assertEqual(result['resources']['queries'], 1)
+                self.assertEqual(result['failures'][0]['type'], 'ResourceLimit')
+                self.assertEqual(len(self.seen), calls)
 
     def test_recovery_does_not_prevent_rejection_before_the_first_call(self):
         physical = parse_circuit('I 3\nM(1) 0\nDETECTOR rec[-1]\nPOSTSELECT det[0]')
-        for terminal in ('I 0', 'M 0\nDETECTOR rec[-1]\nCONTROL[parity] det[-1] -> ctrl[0]\nCX ctrl[0] 0'):
+        for terminal in ('I 0', 'M 0\nDETECTOR rec[-1]\nCONTROL[parity] det[-1] -> ctrl[0]\nCX ctrl[0] 0',
+                         'H 1\nT 1\nMX 1\nDETECTOR rec[-1]\nCONTROL[parity] det[-1] -> ctrl[0]\nCX ctrl[0] 0'):
             plan = compile_circuit(physical, task={'outputs': [3]}, ideal_state=parse_circuit('I 0'),
                                    recovery=parse_circuit(terminal, controllers=self.registry),
                                    options={'max_queries': 1})
@@ -126,7 +186,10 @@ class SelectionSupportTests(unittest.TestCase):
             self.assertEqual(result['completed'], 7)
             self.assertEqual(result['resources']['queries'], 0)
             self.assertEqual(result['estimates']['acceptance'], 0)
+            self.assertEqual(result['estimates']['error'], 0)
             self.assertEqual(result['weights']['mean'], 1)
+            for key in ('convention', 'ess_scope'):
+                self.assertIn('sampled prefix', result['weights'][key])
             self.assertEqual(self.seen, [])
 
     def test_last_protocol_decision_can_skip_recovery(self):
