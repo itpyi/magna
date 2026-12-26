@@ -32,11 +32,9 @@ struct ObservationRequest {
 };
 struct ObservationTemplate {
     std::vector<ObservationRequest> requests;
-    // Use the same seed count for batch preview and for a skipped suffix.
-    size_t proposal_seeds(size_t first = 0) const {
-        return std::count_if(requests.begin() + first, requests.end(),
-                [](const auto& request) { return request.pending && !request.affine; });
-    }
+    // A preview may assume one seed per proposal. On the live stream
+    // a proposal after the first can have empty support and use no seed.
+    size_t proposals = 0, proposal_end = 0;
     bool every_call_observes() const {
         return std::all_of(requests.begin(), requests.end(), [](const auto& request) {
             return request.kind == ObservationRequest::Kind::Decoder && request.pending;
@@ -153,6 +151,11 @@ inline ObservationTemplate prepare_observation(const ReferenceNetwork& parent, c
         out.requests.push_back(std::move(r));
     }
     if(recovery) stage(*recovery, true);
+    for(size_t j = 0; j < out.requests.size(); j++)
+        if(out.requests[j].pending && !out.requests[j].affine) {
+            out.proposals++;
+            out.proposal_end = j + 1;
+        }
     for(const auto& [purpose, rows] : completed_caps) {
         auto& recipes = out.caps[purpose];
         for(const auto& row : rows) recipes.push_back(layout->resolve(row));

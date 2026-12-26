@@ -242,9 +242,7 @@ struct CompiledExperiment {
         out.proposal = history ? history->payload_bytes() : 0;
         out.proposal += NetworkPayload::rows(selection_checks.rows) + NetworkPayload::bits(selection_checks.expected) +
                 selection_checks.ends.size() * sizeof(size_t);
-        if(projection)
-            out.proposal += NetworkPayload::lists(projection->actions) + NetworkPayload::lists(projection->decisions) +
-                    NetworkPayload::bits(projection->constant) + projection->sites.size() * sizeof(QueryProjection::Site);
+        if(projection) out.proposal += projection->payload_bytes;
         for(const auto& [purpose, rows] : completed_caps) out.proposal += NetworkPayload::rows(rows);
         auto continuation_bytes = [](const auto& map) {
             size_t bytes = 24;
@@ -780,7 +778,7 @@ private:
         bool supplied;
         const SelectionChecks* checks = nullptr;
         const QueryProjection* projected = nullptr;
-        bool rejected = false;
+        std::optional<size_t> rejected_at;
         HistoryResult result;
         NoiseActions candidates;
         // Per inserted observation row: its reported bit and its reduced value
@@ -820,28 +818,35 @@ private:
             }
             if(run.proposal) result.proposal_denominator = Integer(1);
             if(excluded(0)) {
-                if(!run.sector_support.columns.empty()) hooks.seed();
-                reject(0);
+                rejected_at = 0;
                 return;
             }
             prepare_sector_draw();
             prepare_session();
         }
-        void reject(size_t next) {
-            run.context.check(run.limits);
-            rejected = true;
-            // Reserve the seeds normally consumed by the remaining nonempty
-            // proposals so later noise draws stay aligned on fixed schedules.
-            auto seeds = run.observation.proposal_seeds(next);
-            for(size_t j = 0; j < seeds; j++) hooks.seed();
-            run.zero_outputs(result.masses);
+        void advance_skipped(size_t next) {
+            const auto& schedule = run.observation;
+            if(schedule.proposals <= 1 || next >= schedule.proposal_end) {
+                if(!next && !run.sector_support.columns.empty()) hooks.seed();
+                if(next < schedule.proposal_end) hooks.seed();
+                return;
+            }
+            // Replay only the proposals, without calling skipped decoders.
+            // SelectionChecks has kept any decisions that change rotations.
+            // Remaining report translations shift the proposal base and the
+            // sampled word together, leaving the next support test unchanged.
+            if(!next) {
+                prepare_sector_draw();
+                prepare_session();
+            }
+            for(size_t j = next; j < schedule.proposal_end; j++) inputs(schedule.requests[j], {});
         }
         void prepare_sector_draw() {
             if(!run.sector_rows.empty()) {
                 size_t dimension = run.sector_support.columns.size();
                 Bits coordinates;
                 sampled_mass.power = -int64_t(dimension);
-                if(result.proposal_denominator)
+                if(result.proposal_denominator && !rejected_at)
                     *result.proposal_denominator = result.proposal_denominator->shift(dimension);
                 if(dimension) {
                     Ket uniform;
@@ -881,7 +886,7 @@ private:
                     word = projected ? affine_word(request, session->committed.actual_closed, {})
                                      : affine_word(request, sector, frame);
                 else if(run.proposal) {
-                    run.context.check(run.limits);
+                    run.context.check_time(run.limits);
                     auto tick = std::chrono::steady_clock::now();
                     auto support = session->support_committed(frame, request.rows);
                     run.context.support_updates++;
@@ -892,7 +897,7 @@ private:
                     // its final zero weight remains in the average, without redraw.
                     if(!support.zero) {
                         auto dimension = support.columns.size();
-                        *result.proposal_denominator = result.proposal_denominator->shift(dimension);
+                        if(!rejected_at) *result.proposal_denominator = result.proposal_denominator->shift(dimension);
                         support.linear.resize(dimension);
                         support.upper.resize(dimension);
                         support.power = -2 * int64_t(dimension);
@@ -971,7 +976,7 @@ private:
             for(size_t cut = 0; cut < requests.size(); cut++) {
                 // Cut zero was checked before sampling the sector.
                 if(cut && excluded(cut)) {
-                    reject(cut);
+                    rejected_at = cut;
                     return;
                 }
                 const auto& request = requests[cut];
@@ -1010,12 +1015,16 @@ private:
         }
         HistoryResult finish(bool diagnostics, bool pending_weight) {
             const auto& schedule = run.observation;
-            if(!rejected) observe();
-            if(rejected) {
+            if(!rejected_at) observe();
+            result.sampled_parities = observed.size();
+            if(rejected_at) {
+                run.context.check_time(run.limits);
+                run.zero_outputs(result.masses);
                 // The omitted suffix sums to one conditionally. Before the
                 // first observation, even the sector has not been sampled.
                 if(diagnostics)
                     result.masses.history = session ? run.history_mass(*session, protocol_assignment.frame) : Scalar(1);
+                advance_skipped(*rejected_at);
             } else if(run.history)
                 result.masses = run.evaluate(result.noise, values, recovery_values, {}, observed, sector,
                         session ? &*session : nullptr, &schedule.rows, &schedule.coordinates,
@@ -1031,7 +1040,6 @@ private:
                 run.context.reference_network_resource_constructions += session->resource_constructions;
                 run.context.reference_network_coordinate_constructions += session->coordinate_constructions;
             }
-            result.sampled_parities = observed.size();
             return std::move(result);
         }
     };
@@ -1057,8 +1065,9 @@ public:
                     engine->decision_frames, observation);
         if(noise.actions.size() || (!history && !task.outcomes.empty())) {
             auto target = source.target ? plans.prepared.at("target").get() : nullptr;
-            projection = std::make_unique<QueryProjection>(*engine, target, noise, task.boundaries,
-                    observation, selection_checks);
+            auto table = std::make_unique<QueryProjection>();
+            if(table->build(*engine, target, noise, task.boundaries, observation, selection_checks))
+                projection = std::move(table);
         }
         batch_ready = true;
         context.compile_seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - tick).count();

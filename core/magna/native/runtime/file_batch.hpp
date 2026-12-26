@@ -26,7 +26,7 @@ struct FileBatch {
             }
             return;
         }
-        const size_t branches = run.observation.proposal_seeds() + !run.sector_support.columns.empty();
+        const size_t branches = run.observation.proposals + !run.sector_support.columns.empty();
         std::vector<ProjectedNoise> block(std::min(count, size_t(32)));
         while(count) {
             auto preview = *stream;

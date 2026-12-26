@@ -1,4 +1,4 @@
-// Sparse changes to the linear inputs of CPU queries, indexed by noise site
+// Packed changes to the linear inputs of CPU queries, indexed by noise site
 // and by returned feedback bit. Histories and exact contractions stay dynamic.
 #pragma once
 #include "file_plans.hpp"
@@ -13,9 +13,9 @@ struct QueryProjection {
     QueryOffsets sampling, acceptance, fidelity;
     std::vector<QueryOffsets> moments;
     std::optional<ReferenceHistoryLayout> layout;
-    size_t checks = 0, width = 0;
+    size_t checks = 0, width = 0, payload_bytes = 0;
     Bits constant;
-    IndexLists actions, decisions;
+    std::vector<StoredBits> actions, decisions;
     struct Site {
         size_t first;
         bool generators;
@@ -23,7 +23,7 @@ struct QueryProjection {
     std::vector<Site> sites;
 
     // Temporary transpose of the parity masks on one extended Pauli frame.
-    // Only the composed sparse columns survive preparation.
+    // Only the composed columns survive preparation.
     struct Rows {
         std::vector<std::vector<size_t>> x, z;
         size_t& width;
@@ -73,23 +73,49 @@ struct QueryProjection {
         }
     };
 
-    QueryProjection(const FileBoundary& engine, const FileBoundary* target, const FileNoisePlan& noise,
+    // The projection is optional. Stop building as soon as the table no
+    // longer fits and let the caller keep the original frame transport.
+    bool build(const FileBoundary& engine, const FileBoundary* target, const FileNoisePlan& noise,
             const QueryTask& task, const ObservationTemplate& observation, const SelectionChecks& selection) {
+        // Reserve the column storage once. A two-wire channel has four
+        // generators for 15 alternatives and a one-wire channel has two for three.
+        using Kind = FileNoiseActions::Template;
+        size_t columns = noise.actions.size();
+        for(const auto& site : noise.actions.sites()) {
+            if(site.channel == Kind::Two) columns -= 15 - 4;
+            if(site.channel == Kind::One) columns -= 3 - 2;
+        }
+        size_t remaining = engine.plan->limits.max_table_bytes;
+        auto reserve = [&](size_t count, size_t bytes) {
+            if(count > remaining / bytes) return false;
+            remaining -= count * bytes;
+            return true;
+        };
+        // Conservatively allow for the column objects as well as their
+        // arithmetic payload. The resource report counts only the latter.
+        if(!reserve(noise.categories.size(), sizeof(Site)) || !reserve(columns, sizeof(StoredBits)) ||
+                !reserve(engine.decision_frames.size(), sizeof(StoredBits)) ||
+                !reserve(task.observables.size(), sizeof(QueryOffsets))) return false;
+        payload_bytes = noise.categories.size() * sizeof(Site);
+        auto store = [&](auto& table, const Bits& bits) {
+            auto bytes = table.emplace_back(bits).payload_bytes();
+            if(!reserve(1, bytes)) return false;
+            payload_bytes += bytes;
+            return true;
+        };
         Rows protocol(engine, width);
         if(observation.layout) {
             const auto& parent = *engine.reference_networks.at("sampling");
             // Closed shifts come first, so every prefix can synchronize by
             // label. The observed values themselves stay in the live session.
             protocol.boundary(sampling, parent.reference->boundary);
-            layout.emplace(parent, true);
-            for(const auto& row : observation.coordinates.labels) layout->append(row);
-            layout->finish();
         }
         acceptance = protocol.rotations();
         sampling.reversal = acceptance.reversal;
         sampling.phase = acceptance.phase;
         protocol.boundary(acceptance, engine.reference_networks.at("acceptance")->reference->boundary);
         if(!task.observables.empty()) {
+            moments.reserve(task.observables.size());
             auto events = record_names(observation.rows);
             events.insert(events.end(), task.selection.begin(), task.selection.end());
             auto start = protocol.append(engine.rows(events));
@@ -133,21 +159,24 @@ struct QueryProjection {
             return bits;
         };
         constant = project(engine.feedback_constant, [&]() -> const Frame& { return target->feedback_constant; });
+        if(!reserve(constant.w.capacity(), sizeof(uint64_t))) return false;
+        payload_bytes += NetworkPayload::bits(constant);
+        decisions.reserve(engine.decision_frames.size());
         for(size_t j = 0; j < engine.decision_frames.size(); j++) {
             auto delta = project(engine.decision_frames[j],
                     [&]() -> const Frame& { return target->decision_frames.at(j); });
-            decisions.push(delta.indices());
+            if(!store(decisions, delta)) return false;
         }
         // A template site needs only its independent Pauli generators.
         // Explicit correlated alternatives retain their own columns.
         sites.reserve(noise.categories.size());
-        actions.offsets.reserve(noise.categories.size() + 1);
+        actions.reserve(columns);
         Bits bits;
         Frame scratch;
         auto append = [&]() {
-            bits.each([&](size_t i) { actions.items.push_back(i); });
-            actions.offsets.push_back(actions.items.size());
+            if(!store(actions, bits)) return false;
             bits.w.clear();
+            return true;
         };
         size_t template_site = 0;
         for(size_t i = 0; i < noise.categories.size(); i++) {
@@ -162,7 +191,7 @@ struct QueryProjection {
                         return f;
                     };
                     bits = project(image(engine), [&]() { return image(*target); });
-                    append();
+                    if(!append()) return false;
                 }
                 continue;
             }
@@ -175,30 +204,27 @@ struct QueryProjection {
                 };
                 apply(engine, protocol);
                 if(terminal) apply(*target, *terminal);
-                append();
+                return append();
             };
-            using Kind = FileNoiseActions::Template;
             auto kind = noise.actions.sites().at(template_site).channel;
             bool multi = kind == Kind::One || kind == Kind::Two;
             sites.push_back({actions.size(), multi});
             if(multi) {
                 // The low base-four digit addresses the last wire.
-                if(kind == Kind::Two) {
-                    column(1, 1);
-                    column(1, 2);
-                }
-                column(0, 1);
-                column(0, 2);
-            } else column(0, kind == Kind::Y ? 3 : kind == Kind::Z ? 2 : 1);
+                if(kind == Kind::Two && (!column(1, 1) || !column(1, 2))) return false;
+                if(!column(0, 1) || !column(0, 2)) return false;
+            } else if(!column(0, kind == Kind::Y ? 3 : kind == Kind::Z ? 2 : 1)) return false;
             template_site++;
         }
+        if(observation.layout) {
+            layout.emplace(*engine.reference_networks.at("sampling"), true);
+            for(const auto& row : observation.coordinates.labels) layout->append(row);
+            layout->finish();
+        }
+        return true;
     }
-    // The draw owns a zero-padded bit vector until all sites have contributed.
     void xor_action(Bits& bits, size_t site, size_t choice) const {
-        auto add = [&](size_t j) {
-            for(auto i = actions.begin(j); i != actions.end(j); ++i)
-                bits.w[*i / 64] ^= uint64_t(1) << (*i % 64);
-        };
+        auto add = [&](size_t j) { actions[j].xor_into(bits); };
         const auto& entry = sites[site];
         if(!entry.generators) return add(entry.first + choice);
         // Each I,X,Y,Z digit becomes a two-bit mask on X,Z generators.
@@ -212,14 +238,11 @@ struct QueryProjection {
     void draw(const FileNoisePlan& noise, uint64_t seed, ProjectedNoise& out) const {
         out.seed = seed;
         out.bits = constant;
-        out.bits.w.resize((width + 63) / 64);
+        out.bits.w.reserve((width + 63) / 64);
         out.counts = sample_categories(noise, seed, true, [&](size_t site, int64_t choice) {
             xor_action(out.bits, site, size_t(choice));
         });
-        out.bits.trim();
     }
-    void feedback(Bits& bits, size_t index) const {
-        for(auto i = decisions.begin(index); i != decisions.end(index); ++i) bits.flip(*i);
-    }
+    void feedback(Bits& bits, size_t index) const { decisions[index].xor_into(bits); }
 };
 } // namespace magic_native

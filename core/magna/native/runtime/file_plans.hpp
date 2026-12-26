@@ -36,11 +36,14 @@ struct RunContext {
         started = std::chrono::steady_clock::now();
         query_base = queries;
     }
-    void check(const RuntimeLimits& limits) const {
+    void check_time(const RuntimeLimits& limits) const {
         if(limits.seconds &&
                 std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count() >= *limits.seconds)
             throw ResourceLimitError(
                     "run reached its time budget between quantum queries", "max_seconds", *limits.seconds);
+    }
+    void check(const RuntimeLimits& limits) const {
+        check_time(limits);
         if(limits.queries && queries - query_base >= *limits.queries)
             throw ResourceLimitError("run reached its quantum-query budget", "max_queries", double(*limits.queries));
     }
@@ -280,7 +283,7 @@ public:
             const FileSource& source, const RuntimeLimits& limits, const PhaseDatabase& database, RunContext& context)
         : source(source), limits(limits), database(database), context(context) {}
     std::shared_ptr<FileBoundary> get(std::string stage, CompilerPathPrefix* prefix = nullptr) {
-        context.check(limits);
+        context.check_time(limits);
         stage = source.stage(stage);
         auto ready = prepared.find(stage);
         if(ready != prepared.end()) return ready->second;

@@ -57,7 +57,7 @@ Both keep draws with zero acceptance, and both use the same target overlap.
 
 ## Projecting faults onto queries
 
-On the CPU, the first eligible `run` on a compiled circuit builds a sparse table.
+On the CPU, the first eligible `run` on a compiled circuit tries to build a table of fault effects.
 The table gives the changes each physical noise action or readout flip makes to the inputs of the prepared queries.
 For a one- or two-qubit Pauli channel it stores just the X and Z changes on each wire.
 For example, the 15 alternatives of a two-qubit channel share four columns.
@@ -67,6 +67,12 @@ For example, an X fault just before a T gate and one just after it can agree on 
 but disagree on the sign of the rotation. The table keeps that sign and the phase correction separately.
 It also records event and open boundary shifts, observable signs and the target network's own transport.
 When the target continues the protocol, preparation maps the target parities back through the shared endpoints once.
+
+An early fault can change the signs of many later rotations.
+Each column stores packed words over the affected span, or just the nonzero words and their indices when that is smaller.
+Preparation checks the site and column storage against [`max_table_bytes`](../options.md#options) as it builds the table.
+If the table would exceed the budget, preparation discards it and sampling uses the original frame transport.
+The same postselection checks work on either representation.
 
 The sampler draws the original mutually exclusive alternatives and combines their columns by XOR.
 Even a column with no set bits contributes its original likelihood factor.
@@ -102,11 +108,13 @@ Preparation derives the check from the acceptance network it has already built:
 
 These checks are linear combinations of the acceptance event shifts.
 Two checks with the same fault dependence can still have different expected values or become available at different times.
-The sampler tests the initial conditions after drawing the faults.
+The sampler can test the initial conditions after drawing the faults.
 It then follows one compiled sequence of decoder calls across both files,
 testing newly available conditions before each subsequent call.
 For example, a decision from the last physical decoder may enable a check before the first recovery call.
 Recovery decisions cannot change an earlier `POSTSELECT` flag, so their columns contribute nothing to that check.
+When several decoder calls require proposals for non-affine requests, a decision can also affect a later rotation.
+The sampler waits for any such decisions needed to keep the random stream aligned before it stops.
 If a check fails, no measurement history or later decision can satisfy postselection,
 and the draw ends with zero accepted mass.
 The conditions are necessary but not sufficient: they do not see a history whose amplitudes cancel.
@@ -115,6 +123,14 @@ Such a draw continues, and the acceptance network gives it zero mass.
 The weight of a stopped draw is its noise weight times a history factor.
 That factor is the probability of the sampled part of the history, before postselection, divided by its proposal probability.
 It is one if no history was sampled.
+
+An affine proposal can land on a prefix for which the next proposal has empty support.
+That next proposal consumes no random seed.
+When this is possible, the sampler advances the random stream by replaying the remaining proposals
+through the last non-affine request, without calling the skipped decoders.
+Once the rotation decisions are fixed, the remaining Pauli corrections only translate reported bits.
+They shift the proposal and its sampled word together, leaving the support test unchanged.
+Only the prefix before the stop contributes to weight diagnostics.
 
 ## Reading the inspect report
 

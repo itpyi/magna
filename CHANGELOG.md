@@ -20,7 +20,7 @@ Notable changes to magna, newest first.
 - On the CPU, `run` can sample noisy circuits faster and complete more draws under `max_queries`.
   When a draw cannot pass postselection, `run` can skip network evaluations
   and remaining decoder calls, including those in terminal recovery.
-  Very short runs may take slightly longer. Skipping decoder calls can change seeded results.
+  Very short runs may take slightly longer. Skipping decoder calls can change weight diagnostics.
 - `run` and `magna run` now compute weight diagnostics for only the first 1,024 draws by default.
   `weight_diagnostics_shots` (Python) and `--weight-diagnostics-shots` (CLI) set this limit.
   Importance sampling can be faster when many draws are rejected.

@@ -5,7 +5,7 @@ import unittest
 
 from magna import _native, compile_circuit, parse_circuit, run, ControllerRegistry
 from magna.file_api import NoiseDraw
-from tests.support import native_testing
+from tests.support import file_hooks, native_testing
 from tests.support.readout_target import ZERO_TARGET
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -136,6 +136,56 @@ class BatchReuseTests(unittest.TestCase):
         self.assertEqual(batch(plan, batched, 129)['completed'], 129)
         self.assertEqual(seen, expected)
         self.assertEqual(batched.getstate(), reference.getstate())
+
+    def test_skipped_recovery_keeps_the_stream_after_an_interference_zero(self):
+        calls = []
+        def parity(bits, config):
+            calls.append(bits)
+            return (sum(bits) % 2,)
+        registry = ControllerRegistry()
+        registry.register('parity', parity, version='1')
+        physical = parse_circuit('I 0\nM(1/2) 1\nDETECTOR rec[-1]\nPOSTSELECT det[0]')
+        # The first proposal can land outside every term's support.
+        # In that case the second request uses no seed, even on a rejected draw.
+        recovery = (
+            'H 1 2 3 4\nCCZ 1 2 3\nCCZ 1 2 4\nCCZ 1 3 4\nH 1 2 3 4\nM 1 2 3 4\n'
+            'DETECTOR rec[-1]\nDETECTOR rec[-2]\nDETECTOR rec[-3]\nDETECTOR rec[-4]\n'
+            'CONTROL[parity] det[0] det[1] det[2] det[3] -> ctrl[0]\nCX ctrl[0] 0\n'
+            'H 5\n{}T 5\nMX 5\nDETECTOR rec[-1]\nCONTROL[parity] det[-1] -> ctrl[1]\nCX ctrl[1] 0')
+        # A decision affecting a later rotation must be available for replay.
+        for feedback in ('', 'CX ctrl[0] 5\n'):
+            terminal = parse_circuit(recovery.format(feedback), controllers=registry)
+            plan = compile_circuit(physical, task={'outputs': [0]}, recovery=terminal, ideal_state=parse_circuit('I 0'))
+            for shots in (1, 3, 65):
+                with self.subTest(feedback=feedback, shots=shots):
+                    reference, batched = Random(4), Random(4)
+                    draws = [plan.sample(reference) for _ in range(shots)]
+                    self.assertEqual(draws[0]['weight_scientific'], (0, 0))
+                    calls.clear()
+                    summary = batch(plan, batched, shots)
+                    if shots == 1:
+                        self.assertEqual(len(calls), int(bool(feedback)))
+                    self.assertEqual(batched.getstate(), reference.getstate())
+                    expected = file_hooks.summary(draws)
+                    for key in ('estimates', 'standard_errors'):
+                        self.assertEqual(summary[key], expected[key])
+
+    def test_dense_rotation_columns_respect_the_projection_budget(self):
+        circuit = parse_circuit('H 0\nREPEAT 256 {\nX_ERROR(1/10) 0\nT 0\n}\n'
+                                'MX 0\nDETECTOR rec[-1]\nPOSTSELECT det[0]')
+        sizes = []
+        for budget in (8192, 65536):
+            with self.subTest(budget=budget):
+                plan = compile_circuit(circuit, task={'outputs': []}, options={'max_table_bytes': budget})
+                before = plan._execution.state(True)['proposal_arithmetic_payload_bytes']
+                result = run(plan, shots=33, seed=4)
+                added = plan._execution.state(True)['proposal_arithmetic_payload_bytes'] - before
+                self.assertLessEqual(added, budget)
+                sizes.append(added)
+                rng = Random(4)
+                expected = file_hooks.summary([plan.sample(rng) for _ in range(33)])
+                self.assertEqual(result['estimates'], expected['estimates'])
+        self.assertLess(sizes[0], sizes[1])
 
     def test_chunked_batches_preserve_the_stream_and_cached_gaussian(self):
         summaries, states = [], []

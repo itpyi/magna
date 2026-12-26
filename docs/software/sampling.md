@@ -131,9 +131,8 @@ What this means for your run:
   A stopped draw counts no evaluation, so `resources.queries` can be lower
   and a run limited by `max_queries` can complete more draws.
 - **Run time** falls most when postselection rejects many draws.
-  On its first call for a compiled circuit, `run` prepares a table of how each fault affects the prepared networks,
-  so a very short run can take slightly longer;
-  see [projecting faults onto queries](architecture/compiler.md#projecting-faults-onto-queries).
+  The first call for a compiled circuit can take slightly longer because `run` tries to build a
+  [table of fault effects](architecture/compiler.md#projecting-faults-onto-queries).
 
 The test does not find every rejected draw. A draw can pass it and still have zero acceptance,
 for example because of quantum interference; `run` then evaluates it as usual.
@@ -146,7 +145,8 @@ for example because of quantum interference; `run` then evaluates it as usual.
 Faults, reported flips and earlier decisions can contradict a `POSTSELECT` condition
 whatever the remaining decoders return.
 With `affine_support`, CPU `run` treats the physical circuit and recovery as one sequence of decoder calls.
-If a check fails, it skips all remaining calls and counts the draw as rejected.
+If a check fails, it counts the draw as rejected and can skip the remaining calls.
+It keeps any decisions needed to determine how many random numbers later proposals consume.
 For example, the last decoder decision in the physical circuit can rule out postselection
 before the first recovery decoder runs.
 
@@ -162,6 +162,9 @@ What this means for your run:
 
 - **Estimates** of acceptance and joint error remain unbiased. Skipped draws count toward `shots` and stay in the averages with zero accepted mass.
   The conditional error is a ratio of these two, so it can be biased at finite sample sizes, with or without skipped calls.
+- **Fixed seeds** give the same acceptance and error estimates as drawing one at a time with the same random stream
+  when decoders depend only on their inputs and configuration and both runs complete the same draws.
+  This includes histories where interference leaves a later proposal with empty support.
 - **Resources**: the prepared networks and their [representation ranks](architecture/compiler.md#reading-the-inspect-report) stay the same.
   The number of evaluations during the run, `resources.queries`, can be lower.
 - **Run time** falls most when many draws are stopped and the decoders are slow. When few are stopped, expect about the same time.

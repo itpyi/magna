@@ -92,6 +92,30 @@ class SelectionSupportTests(unittest.TestCase):
         self.assertEqual(result['estimates']['acceptance'], 0)
         self.assertEqual(result['estimates']['error'], 0)
 
+    def test_last_query_allows_later_zero_query_draws(self):
+        circuit = parse_circuit('X_ERROR(1/2) 0\nM 0\nDETECTOR rec[-1]\nPOSTSELECT det[0]')
+        # The first five draws accept, reject three times, then accept again.
+        for shots in (4, 5):
+            result = run(circuit, task={'outputs': []}, shots=shots, seed=11, options={'max_queries': 1})
+            self.assertEqual(result['completed'], 4)
+            self.assertEqual(result['resources']['queries'], 1)
+            self.assertEqual(result['status'], 'complete' if shots == 4 else 'failed')
+            stats = result if shots == 4 else result['partial_statistics']
+            self.assertEqual(stats['estimates']['acceptance'], .25)
+
+    def test_rejection_after_a_decoder_can_also_cost_no_queries(self):
+        circuit = parse_circuit(
+            'H 0 1\nT 0 1\nMX 0\nDETECTOR rec[-1]\nCONTROL[parity] det[0] -> ctrl[0]\n'
+            'POSTSELECT !ctrl[0]\nMX 1\nDETECTOR rec[-1]\nCONTROL[parity] det[1] -> ctrl[1]\nCX ctrl[1] 3',
+            controllers=self.registry)
+        # Only draw two passes the first decoder. Without diagnostics the
+        # rejected prefixes need support updates but no history mass query.
+        result = run(circuit, task={'outputs': []}, shots=6, seed=11,
+                     options={'max_queries': 1}, weight_diagnostics_shots=0)
+        self.assertEqual(result['completed'], 6)
+        self.assertEqual(result['resources']['queries'], 1)
+        self.assertEqual(len(self.seen), 7)
+
     def test_recovery_does_not_prevent_rejection_before_the_first_call(self):
         physical = parse_circuit('I 3\nM(1) 0\nDETECTOR rec[-1]\nPOSTSELECT det[0]')
         for terminal in ('I 0', 'M 0\nDETECTOR rec[-1]\nCONTROL[parity] det[-1] -> ctrl[0]\nCX ctrl[0] 0'):
