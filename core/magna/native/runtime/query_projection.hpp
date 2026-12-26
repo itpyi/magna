@@ -1,7 +1,7 @@
 // Sparse changes to the linear inputs of CPU queries, indexed by noise site
 // and by returned feedback bit. Histories and exact contractions stay dynamic.
 #pragma once
-#include "observation.hpp"
+#include "file_plans.hpp"
 #include "selection_support.hpp"
 namespace magic_native {
 struct ProjectedNoise {
@@ -133,9 +133,9 @@ struct QueryProjection {
             return bits;
         };
         constant = project(engine.feedback_constant, [&]() -> const Frame& { return target->feedback_constant; });
-        for(size_t j = 0; j < engine.protocol_frames.size(); j++) {
-            auto delta = project(engine.protocol_frames[j],
-                    [&]() -> const Frame& { return target->protocol_frames.at(j); });
+        for(size_t j = 0; j < engine.decision_frames.size(); j++) {
+            auto delta = project(engine.decision_frames[j],
+                    [&]() -> const Frame& { return target->decision_frames.at(j); });
             decisions.push(delta.indices());
         }
         // A template site needs only its independent Pauli generators.

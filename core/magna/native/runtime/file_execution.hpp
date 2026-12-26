@@ -220,7 +220,7 @@ struct CompiledExperiment {
     FrameTable frames;
     // Scratch storage of the per-draw reference queries, which call nothing outside the kernel while they run.
     Workspace workspace;
-    bool complete = false;
+    bool complete = false, batch_ready = false;
     bool nonlinear() const {
         return !source.controls.callbacks.empty() ||
                 (source.recovery_controls && !source.recovery_controls->callbacks.empty());
@@ -361,15 +361,6 @@ struct CompiledExperiment {
             }
             engine->plan->finish_preparation();
         }
-        // Keep all calls when a decoder only consumes already known inputs.
-        if(proposal && !task.outcomes.empty() && task.boundaries.sample_records.empty() &&
-                source.guarded_ids.empty() && !source.recovery &&
-                std::all_of(observation.protocol.begin(), observation.protocol.end(),
-                        [](const auto& request) { return request.pending != 0; })) {
-            auto tick = std::chrono::steady_clock::now();
-            selection_checks = SelectionChecks(*engine->reference_networks.at("acceptance"), *engine, source.controls);
-            context.compile_seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - tick).count();
-        }
         complete = true;
     }
 
@@ -380,10 +371,10 @@ private:
             return engine.plan->compiled.plan.fault_frame(engine.pack(faults, {}).faults, false);
         };
         engine.feedback_constant = transport(source.feedback_faults({}, {}, {}, "recovery"));
-        auto prepare = [&](const FeedbackTemplate& feedback, const FileControlMetadata& controls,
+        auto append = [&](const FeedbackTemplate& feedback, const FileControlMetadata& controls,
                                const std::string& prefix, const std::map<size_t, size_t>* wires) {
-            std::vector<Frame> frames;
-            frames.reserve(controls.decision_order.size());
+            auto& frames = engine.decision_frames;
+            frames.reserve(frames.size() + controls.decision_order.size());
             for(const auto& decision : controls.decision_order) {
                 std::vector<FeedbackFault> faults;
                 auto found = feedback.consumers.find(decision);
@@ -395,16 +386,15 @@ private:
                     }
                 frames.push_back(transport(faults));
             }
-            return frames;
         };
-        engine.protocol_frames = prepare(source.feedback, source.controls, "", nullptr);
+        engine.decision_frames.clear();
+        append(source.feedback, source.controls, "", nullptr);
         if(source.recovery) {
             std::map<size_t, size_t> wires;
             for(size_t j = 0; j < source.outputs.size(); j++) wires[j] = source.outputs[j];
             for(size_t j = source.outputs.size(); j < source.recovery_feedback->wire_count; j++)
                 wires[j] = source.feedback.wire_count + j - source.outputs.size();
-            engine.recovery_frames =
-                    prepare(*source.recovery_feedback, *source.recovery_controls, "__recovery/", &wires);
+            append(*source.recovery_feedback, *source.recovery_controls, "__recovery/", &wires);
         }
         context.compile_seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - tick).count();
     }
@@ -586,6 +576,7 @@ public:
         if(key(limits) != key(updated)) {
             history.reset();
             observation = {};
+            batch_ready = false;
             selection_checks = {};
             projection.reset();
             proposal = false;
@@ -841,9 +832,8 @@ private:
             rejected = true;
             // Reserve the seeds normally consumed by the remaining nonempty
             // proposals so later noise draws stay aligned on fixed schedules.
-            const auto& requests = run.observation.protocol;
-            for(size_t j = next; j < requests.size(); j++)
-                if(!requests[j].affine) hooks.seed();
+            auto seeds = run.observation.proposal_seeds(next);
+            for(size_t j = 0; j < seeds; j++) hooks.seed();
             run.zero_outputs(result.masses);
         }
         void prepare_sector_draw() {
@@ -976,54 +966,51 @@ private:
             }
             if(!added.empty()) protocol_assignment.append(engine->plan->compiled.plan, engine->pack(added, {}).faults);
         }
-        void controllers(const FileControlMetadata& metadata, const std::vector<ObservationRequest>& requests,
-                DecisionValues& state, const std::string& stage) {
-            auto offset = [&](const ControllerInput& input) {
-                int bit = input.constant;
-                for(auto index : input.decisions) bit ^= state.at(metadata.decision_order.at(index));
-                return bit;
-            };
-            for(const auto& request : requests) {
-                if(request.guard) {
+        void observe() {
+            const auto& requests = run.observation.requests;
+            for(size_t cut = 0; cut < requests.size(); cut++) {
+                // Cut zero was checked before sampling the sector.
+                if(cut && excluded(cut)) {
+                    reject(cut);
+                    return;
+                }
+                const auto& request = requests[cut];
+                if(request.kind == ObservationRequest::Kind::Records) {
+                    result.samples = inputs(request, std::vector<int>(request.outputs.size()));
+                    continue;
+                }
+                const auto& metadata = request.recovery ? *run.source.recovery_controls : run.source.controls;
+                auto& state = request.recovery ? recovery_values : values;
+                auto offset = [&](const ControllerInput& input) {
+                    int bit = input.constant;
+                    for(auto index : input.decisions) bit ^= state.at(metadata.decision_order.at(index));
+                    return bit;
+                };
+                if(request.kind == ObservationRequest::Kind::Guard) {
                     const auto& call = metadata.conditional_noise[request.index];
-                    if(!inputs(request, {offset(call.guard)}).at(0)) continue;
-                    apply_conditional_noise(call);
-                } else {
-                    size_t j = request.index;
-                    if(j && excluded(j)) {
-                        reject(j);
-                        return;
-                    }
-                    const auto& call = metadata.callbacks[j];
-                    std::vector<int> offsets;
-                    offsets.reserve(call.inputs.size());
-                    for(const auto& input : call.inputs) offsets.push_back(offset(input));
-                    auto bits = inputs(request, offsets), out = invoke(stage, j, bits, call.outputs.size());
-                    if(stage == "protocol") result.decoder_calls++;
-                    else result.recovery_decoder_calls++;
-                    for(size_t k = 0; k < out.size(); k++) {
-                        auto index = call.outputs[k];
-                        state[metadata.decision_order.at(index)] = out[k];
-                        if(out[k]) {
-                            if(projected) {
-                                projected->feedback(protocol_assignment.frame.x, index);
-                                continue;
-                            }
-                            bool protocol = stage == "protocol";
-                            protocol_assignment.apply(
-                                    (protocol ? engine->protocol_frames : engine->recovery_frames).at(index));
-                        }
-                    }
+                    if(inputs(request, {offset(call.guard)}).at(0)) apply_conditional_noise(call);
+                    continue;
+                }
+                const auto& call = metadata.callbacks[request.index];
+                std::vector<int> offsets;
+                offsets.reserve(call.inputs.size());
+                for(const auto& input : call.inputs) offsets.push_back(offset(input));
+                auto out = invoke(request.recovery ? "recovery" : "protocol", request.index,
+                        inputs(request, offsets), call.outputs.size());
+                if(request.recovery) result.recovery_decoder_calls++;
+                else result.decoder_calls++;
+                for(size_t k = 0; k < out.size(); k++) {
+                    state[metadata.decision_order.at(call.outputs[k])] = out[k];
+                    if(!out[k]) continue;
+                    auto column = request.decision_columns[k];
+                    if(projected) projected->feedback(protocol_assignment.frame.x, column);
+                    else protocol_assignment.apply(engine->decision_frames[column]);
                 }
             }
         }
         HistoryResult finish(bool diagnostics, bool pending_weight) {
             const auto& schedule = run.observation;
-            if(!rejected) controllers(run.source.controls, schedule.protocol, values, "protocol");
-            if(schedule.samples)
-                result.samples = inputs(*schedule.samples, std::vector<int>(run.task.boundaries.sample_records.size()));
-            if(run.source.recovery)
-                controllers(*run.source.recovery_controls, schedule.recovery, recovery_values, "recovery");
+            if(!rejected) observe();
             if(rejected) {
                 // The omitted suffix sums to one conditionally. Before the
                 // first observation, even the sector has not been sampled.
@@ -1057,26 +1044,29 @@ public:
         draw_state.initialize();
         return draw_state.finish(true, false);
     }
-    // Build only for aggregate CPU sampling. A single draw, enumeration
-    // and accelerator preparation do not need this action table.
-    void prepare_projection() {
+    // Only aggregate CPU sampling can omit an impossible suffix. A noiseless
+    // decoder task can use selection checks even without a projection table.
+    void prepare_batch() {
         if(!complete) prepare();
-        if(projection || (history && !proposal) || !source.guarded_ids.empty() || source.recovery ||
-                !task.boundaries.sample_records.empty() || (!noise.actions.size() && (history || task.outcomes.empty())))
-            return;
+        if(batch_ready || (history && !proposal) || !source.guarded_ids.empty() ||
+                !task.boundaries.sample_records.empty()) return;
         auto tick = std::chrono::steady_clock::now();
-        auto engine = plans.prepared.at("protocol");
-        if(!history && !task.outcomes.empty())
-            selection_checks = SelectionChecks(*engine->reference_networks.at("acceptance"), *engine, source.controls);
-        auto target = source.target ? plans.prepared.at("target").get() : nullptr;
-        projection = std::make_unique<QueryProjection>(*engine, target, noise, task.boundaries,
-                observation, selection_checks);
+        auto engine = plans.prepared.at(source.stage("recovery"));
+        if(!task.outcomes.empty() && observation.every_call_observes())
+            selection_checks = SelectionChecks(*engine->reference_networks.at("acceptance"),
+                    engine->decision_frames, observation);
+        if(noise.actions.size() || (!history && !task.outcomes.empty())) {
+            auto target = source.target ? plans.prepared.at("target").get() : nullptr;
+            projection = std::make_unique<QueryProjection>(*engine, target, noise, task.boundaries,
+                    observation, selection_checks);
+        }
+        batch_ready = true;
         context.compile_seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - tick).count();
     }
     // Aggregate-only draw. The likelihood of a zero row and the unselected
     // mass under an affine proposal are never exposed to single-draw callers.
     HistoryResult sample_batch(const ExecutionHooks& hooks, bool diagnostics, ProjectedNoise* ready = nullptr) {
-        if(!ready) prepare_projection();
+        if(!ready) prepare_batch();
         CausalSample draw_state(*this, hooks, false);
         draw_state.projected = projection.get();
         NoiseCounts counts;

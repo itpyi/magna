@@ -76,7 +76,9 @@ The networks still evaluate the phase and the exact masses.
 Without sampled histories, equal joint assignments can share the cached masses, including the target overlap.
 
 This table is used for noisy tasks without sampled histories and for noisy `affine_support` tasks with decoders.
-Guarded channels, requested records, terminal recovery and sampled histories with `exact_marginal`
+When a task includes a terminal recovery, its decision columns follow those of the physical circuit.
+The two files can use the same register numbers without sharing decisions.
+Guarded channels, requested records and sampled histories with `exact_marginal`
 use the original frame transport, as do individual `sample` calls, enumeration and CUDA.
 Building the table costs time and memory, so a short run can take longer.
 
@@ -100,9 +102,13 @@ Preparation derives the check from the acceptance network it has already built:
 
 These checks are linear combinations of the acceptance event shifts.
 Two checks with the same fault dependence can still have different expected values or become available at different times.
-During a draw the sampler tests the conditions that have become available, first after drawing the faults
-and then before each later decoder call.
-If one fails, no measurement history or later decision can satisfy postselection, and the draw ends with zero accepted mass.
+The sampler tests the initial conditions after drawing the faults.
+It then follows one compiled sequence of decoder calls across both files,
+testing newly available conditions before each subsequent call.
+For example, a decision from the last physical decoder may enable a check before the first recovery call.
+Recovery decisions cannot change an earlier `POSTSELECT` flag, so their columns contribute nothing to that check.
+If a check fails, no measurement history or later decision can satisfy postselection,
+and the draw ends with zero accepted mass.
 The conditions are necessary but not sufficient: they do not see a history whose amplitudes cancel.
 Such a draw continues, and the acceptance network gives it zero mass.
 

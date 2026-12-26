@@ -108,6 +108,35 @@ class BatchReuseTests(unittest.TestCase):
             self.assertEqual(traces[0], traces[1])
             self.assertEqual(traces[0], traces[2])
 
+    def test_skipped_recovery_reserves_the_same_seeds_as_individual_draws(self):
+        # A fixed flag can stop a draw before either recovery call.
+        # The second call also reads a local decision from the first.
+        seen = []
+        registry = ControllerRegistry()
+        def parity(bits, config):
+            seen.append(bits)
+            return (sum(bits) % 2,)
+        registry.register('parity', parity, version='1')
+        circuit = parse_circuit('I 3\nM(1/3) 1\nDETECTOR rec[-1]\nPOSTSELECT det[0]')
+        recovery = parse_circuit(
+            'H 1 2\nT 1 2\nMX 1\nDETECTOR rec[-1]\nCONTROL[parity] det[0] -> ctrl[0]\n'
+            'CZ ctrl[0] 2\nMX 2\nDETECTOR rec[-1]\nCONTROL[parity] det[1] ctrl[0] -> ctrl[1]\nCX ctrl[1] 0',
+            controllers=registry)
+        plan = compile_circuit(circuit, task={'outputs': [3]}, recovery=recovery, ideal_state=parse_circuit('I 0'))
+        reference, batched = Random(71), Random(71)
+        expected = []
+        for _ in range(129):
+            seen.clear()
+            draw = plan.sample(reference)
+            self.assertEqual(len(seen), 2)
+            if draw['acceptance']:
+                expected.extend(seen)
+        self.assertTrue(0 < len(expected) < 258)
+        seen.clear()
+        self.assertEqual(batch(plan, batched, 129)['completed'], 129)
+        self.assertEqual(seen, expected)
+        self.assertEqual(batched.getstate(), reference.getstate())
+
     def test_chunked_batches_preserve_the_stream_and_cached_gaussian(self):
         summaries, states = [], []
         for rng in (Random(19), PythonRandom(19)):

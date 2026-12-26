@@ -517,7 +517,7 @@ void check_composed_feedback_frames() {
             digits /= 3;
             const auto& key = j < 4 ? p.decision_order[j] : r.decision_order[j - 4];
             if(state) (j < 4 ? pv : rv)[key] = state - 1;
-            if(state == 2) incremental.apply(j < 4 ? engine->protocol_frames[j] : engine->recovery_frames[j - 4]);
+            if(state == 2) incremental.apply(engine->decision_frames.at(j));
             auto full = run.assignment(*engine, {}, pv, rv, "recovery");
             auto direct = engine->plan->compiled.plan.fault_frame(full.faults, false);
             require(incremental.frame.x == direct.x && incremental.frame.z == direct.z,

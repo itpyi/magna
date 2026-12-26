@@ -55,7 +55,8 @@ struct FileBoundary {
     std::map<std::string, std::shared_ptr<const ReferenceNetwork>> reference_networks;
     std::map<std::string, ReferenceRecordMap> reference_records;
     Frame feedback_constant;
-    std::vector<Frame> protocol_frames, recovery_frames;
+    // Indexed by the global decision columns of the observation schedule.
+    std::vector<Frame> decision_frames;
     explicit FileBoundary(const FileProgram& program, const RuntimeLimits& limits, const PhaseDatabase& database,
             CompilerPathPrefix* prefix = nullptr) {
         auto compiled = program.compile(limits.paths);

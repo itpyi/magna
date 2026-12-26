@@ -17,9 +17,9 @@ Notable changes to magna, newest first.
 
 ### Changed
 
-- On the CPU, `run` samples faster for circuits with error channels, most of all when postselection rejects many draws.
-  In tasks without external decoders it no longer evaluates a draw that already contradicts postselection,
-  so a run limited by `max_queries` can complete more draws.
+- On the CPU, `run` can sample noisy circuits faster, especially when postselection rejects many draws.
+  It can skip terminal recovery decoders and, on tasks without decoders, skip network evaluations
+  when postselection is already impossible. A run limited by `max_queries` can then complete more draws.
   A very short run can take slightly longer.
 - On the CPU, `run` can skip the remaining decoder calls when a draw already contradicts postselection.
   Tasks that reject many draws can run faster. The prepared networks and their resource report are unchanged.

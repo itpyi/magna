@@ -113,13 +113,14 @@ contributes zero weight and stays in the averages.
 The faults and reported flips of a draw can already contradict a `POSTSELECT` condition.
 On the CPU, `run` can then end the draw early.
 The draw counts toward `shots` and stays in the averages with zero accepted mass and zero error mass.
+The same checks apply with or without a [terminal recovery](tasks.md#add-a-terminal-recovery).
 What is skipped depends on whether the task samples measurement bits.
 
 ### Tasks that sample no measurement bits
 
 A task with no external decoders, no [conditional error channels](noise.md#conditional-error-channels)
 and no `sample_records` samples only faults; its inspect report shows `compilation.sampled_history` as `false`.
-If the circuit has a `POSTSELECT` condition and the task has no terminal recovery,
+If the physical circuit has a `POSTSELECT` condition,
 `run` tests each draw right after drawing its faults and does not evaluate a draw that fails the test.
 
 What this means for your run:
@@ -144,15 +145,18 @@ for example because of quantum interference; `run` then evaluates it as usual.
 
 Faults, reported flips and earlier decisions can contradict a `POSTSELECT` condition
 whatever the remaining decoders return.
-With `affine_support`, `run` on the CPU checks for this before each decoder call.
-When it finds a contradiction, it skips the remaining calls and counts the draw as rejected.
+With `affine_support`, CPU `run` treats the physical circuit and recovery as one sequence of decoder calls.
+If a check fails, it skips all remaining calls and counts the draw as rejected.
+For example, the last decoder decision in the physical circuit can rule out postselection
+before the first recovery decoder runs.
 
 It does this for tasks that meet all of these conditions:
 
-- The circuit has a `POSTSELECT` condition and at least one external decoder.
+- The physical circuit has a `POSTSELECT` condition.
+- The physical circuit or recovery has at least one external decoder.
 - Every external decoder call reads at least one measurement bit that the bits read by earlier calls do not determine.
 - The task requests no `sample_records`.
-- The circuit has no [conditional error channels](noise.md#conditional-error-channels), and the task has no terminal recovery.
+- The circuit has no [conditional error channels](noise.md#conditional-error-channels).
 
 What this means for your run:
 

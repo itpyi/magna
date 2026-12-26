@@ -8,8 +8,13 @@
 namespace magic_native {
 // One causal request: a noise guard, a controller call or the sampled records.
 struct ObservationRequest {
-    bool guard = false;
+    enum class Kind { Decoder, Guard, Records };
+    Kind kind = Kind::Decoder;
+    bool recovery = false;
     size_t index = 0, pending = 0;
+    // Callback indices and register names are file-local. Feedback columns
+    // are global, in the order used by the compiled circuit.
+    std::vector<size_t> decision_columns;
     bool affine = false;
     // Per expression: its pending row, if any, and the inserted rows whose
     // reduced values give its already known part.
@@ -26,8 +31,17 @@ struct ObservationRequest {
     ReferenceRows rows;
 };
 struct ObservationTemplate {
-    std::vector<ObservationRequest> protocol, recovery;
-    std::optional<ObservationRequest> samples;
+    std::vector<ObservationRequest> requests;
+    // Use the same seed count for batch preview and for a skipped suffix.
+    size_t proposal_seeds(size_t first = 0) const {
+        return std::count_if(requests.begin() + first, requests.end(),
+                [](const auto& request) { return request.pending && !request.affine; });
+    }
+    bool every_call_observes() const {
+        return std::all_of(requests.begin(), requests.end(), [](const auto& request) {
+            return request.kind == ObservationRequest::Kind::Decoder && request.pending;
+        });
+    }
     // Inserted record masks and their sampling-parent coordinates, in order.
     std::vector<Bits> rows;
     ReferenceRows coordinates;
@@ -104,7 +118,9 @@ inline ObservationTemplate prepare_observation(const ReferenceNetwork& parent, c
         return prepare_request(masks, known, parent, map, *layout, out);
     };
     // Guards and calls interleave in instruction order, as the causal loop reaches them.
-    auto stage = [&](const FileControlMetadata& metadata, size_t offset, std::vector<ObservationRequest>& requests) {
+    auto stage = [&](const FileControlMetadata& metadata, bool is_recovery) {
+        const size_t offset = is_recovery ? protocol_records : 0;
+        const size_t decision_offset = is_recovery ? protocol.decision_order.size() : 0;
         size_t callback = 0, conditional = 0;
         while(callback < metadata.callbacks.size() || conditional < metadata.conditional_noise.size()) {
             if(conditional < metadata.conditional_noise.size() &&
@@ -112,25 +128,31 @@ inline ObservationTemplate prepare_observation(const ReferenceNetwork& parent, c
                             metadata.conditional_noise[conditional].instruction <
                                     metadata.callbacks[callback].instruction)) {
                 auto r = request({metadata.conditional_noise[conditional].guard.records << offset});
-                r.guard = true;
+                r.kind = ObservationRequest::Kind::Guard;
+                r.recovery = is_recovery;
                 r.index = conditional++;
-                requests.push_back(std::move(r));
+                out.requests.push_back(std::move(r));
             } else {
+                const auto& call = metadata.callbacks[callback];
                 std::vector<Bits> masks;
-                for(const auto& input : metadata.callbacks[callback].inputs) masks.push_back(input.records << offset);
+                for(const auto& input : call.inputs) masks.push_back(input.records << offset);
                 auto r = request(masks);
+                r.recovery = is_recovery;
                 r.index = callback++;
-                requests.push_back(std::move(r));
+                for(auto output : call.outputs) r.decision_columns.push_back(decision_offset + output);
+                out.requests.push_back(std::move(r));
             }
         }
     };
-    stage(protocol, 0, out.protocol);
+    stage(protocol, false);
     if(!sample_records.empty()) {
         std::vector<Bits> masks;
         for(auto record : sample_records) masks.push_back(Bits::unit(record));
-        out.samples = request(masks);
+        auto r = request(masks);
+        r.kind = ObservationRequest::Kind::Records;
+        out.requests.push_back(std::move(r));
     }
-    if(recovery) stage(*recovery, protocol_records, out.recovery);
+    if(recovery) stage(*recovery, true);
     for(const auto& [purpose, rows] : completed_caps) {
         auto& recipes = out.caps[purpose];
         for(const auto& row : rows) recipes.push_back(layout->resolve(row));

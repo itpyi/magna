@@ -95,6 +95,26 @@ class CudaHistoryCpuTests(unittest.TestCase):
             result = _native.cuda_history_replay(handle, 19, shot, (first, second), (first, second))
             self.assertEqual(result[0], (.5, 1))
 
+    def test_replay_distinguishes_local_registers_in_the_joint_schedule(self):
+        registry = ControllerRegistry()
+        registry.register('copy', lambda bits, config: bits, version='1')
+        circuit = parse_circuit('I 0 1\nX 2\nM 2\nDETECTOR rec[-1]\n'
+            'CONTROL[copy] det[-1] -> ctrl[0]\nCX ctrl[0] 0', controllers=registry)
+        recovery = parse_circuit('M 0\nDETECTOR rec[-1]\n'
+            'CONTROL[copy] det[-1] -> ctrl[0]\nCX ctrl[0] 1', controllers=registry)
+        compiled = compile_circuit(circuit, task={'outputs': [0, 1]}, recovery=recovery,
+                                   ideal_state=parse_circuit('X 0 1'))
+        experiment, _ = _native.make_cuda_experiment(compiled._execution.handle)
+        handle, plan = _native.make_cuda_history(experiment)
+        self.assertEqual([(s['stage'], s['index']) for s in plan['sites']], [('protocol', 0), ('recovery', 0)])
+        calls = ()
+        for _ in plan['sites']:
+            bits = _native.cuda_history_replay(handle, 19, 0, calls, calls)
+            self.assertEqual(bits, bytes([1]))
+            calls += (bits,)
+        row = _native.cuda_history_replay(handle, 19, 0, calls, calls)
+        self.assertEqual(row, ((.5, 1), (0., 0)))
+
     def test_postselected_target_normalization_is_exact_in_terminal_plans(self):
         registry = ControllerRegistry()
         registry.register('copy', lambda bits, config: bits, version='1')

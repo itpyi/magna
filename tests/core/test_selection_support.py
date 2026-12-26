@@ -92,6 +92,84 @@ class SelectionSupportTests(unittest.TestCase):
         self.assertEqual(result['estimates']['acceptance'], 0)
         self.assertEqual(result['estimates']['error'], 0)
 
+    def test_recovery_does_not_prevent_rejection_before_the_first_call(self):
+        physical = parse_circuit('I 3\nM(1) 0\nDETECTOR rec[-1]\nPOSTSELECT det[0]')
+        for terminal in ('I 0', 'M 0\nDETECTOR rec[-1]\nCONTROL[parity] det[-1] -> ctrl[0]\nCX ctrl[0] 0'):
+            plan = compile_circuit(physical, task={'outputs': [3]}, ideal_state=parse_circuit('I 0'),
+                                   recovery=parse_circuit(terminal, controllers=self.registry),
+                                   options={'max_queries': 1})
+            result = run(plan, shots=7)
+            self.assertEqual(result['completed'], 7)
+            self.assertEqual(result['resources']['queries'], 0)
+            self.assertEqual(result['estimates']['acceptance'], 0)
+            self.assertEqual(result['weights']['mean'], 1)
+            self.assertEqual(self.seen, [])
+
+    def test_last_protocol_decision_can_skip_recovery(self):
+        # The selection first becomes decidable between the two files.
+        # Both files use ctrl[0], with distinct effects on different output wires.
+        protocol = ('H 2\nT 2\nMX 2\nDETECTOR rec[-1]\nCONTROL[parity] det[-1] -> ctrl[0]\n'
+                    'CX ctrl[0] 0\nPOSTSELECT !ctrl[0]\nX_ERROR(1/5) 1\n')
+        terminal = ('H 1\nT 1\nMX 1\nDETECTOR rec[-1]\nCONTROL[parity] det[-1] -> ctrl[0]\n'
+                    'CX ctrl[0] 1\nT 1')
+        def simulate(split, diagnostics):
+            self.seen.clear()
+            text = protocol if split else protocol + terminal.replace('ctrl[0]', 'ctrl[1]')
+            result = run(parse_circuit(text, controllers=self.registry), shots=137, seed=53,
+                         recovery=parse_circuit(terminal, controllers=self.registry) if split else None,
+                         task={'outputs': [0, 1], 'observables': [[0, 1], [2, 0]]},
+                         ideal_state=parse_circuit('X 0\nH 1\nT 1'),
+                         sampling={'method': 'importance', 'proposal_scale': '2'},
+                         weight_diagnostics_shots=diagnostics)
+            self.assertEqual(result['completed'], 137, result['failures'])
+            return (self.seen.copy(), result['resources']['queries'], result['estimates'],
+                    result['standard_errors'], result['weights'], result['efficiency'])
+        for diagnostics in (0, 19, 137):
+            expected = simulate(False, diagnostics)
+            self.assertTrue(137 < len(expected[0]) < 274)
+            self.assertEqual(simulate(True, diagnostics), expected)
+
+    def test_checks_follow_calls_across_files_with_multiple_outputs(self):
+        # Two calls per file, three decision columns each. The first check
+        # depends on the second output, the next on the third.
+        def pair(bits, config):
+            self.seen.append(bits)
+            return (1-bits[0], bits[0])
+        self.registry.register('pair', pair, version='1')
+        recovery = parse_circuit(
+            'M 0\nDETECTOR rec[-1]\nCONTROL[pair] det[-1] -> ctrl[0] ctrl[1]\nCX ctrl[1] 1\n'
+            'M 1\nDETECTOR rec[-1]\nCONTROL[parity] det[-1] ctrl[0] -> ctrl[2]\nCX ctrl[2] 1',
+            controllers=self.registry)
+        for first, second in product(range(2), repeat=2):
+            protocol = parse_circuit(
+                f'I 0 1\nM({first}) 2\nDETECTOR rec[-1]\nCONTROL[pair] det[-1] -> ctrl[0] ctrl[1]\n'
+                f'POSTSELECT !ctrl[1]\nM({second}) 3\nDETECTOR rec[-1]\n'
+                'CONTROL[parity] det[-1] ctrl[0] -> ctrl[2]\nCX ctrl[2] 0\nPOSTSELECT !ctrl[2]',
+                controllers=self.registry)
+            self.seen.clear()
+            result = run(protocol, shots=3, task={'outputs': [0, 1]}, recovery=recovery,
+                         ideal_state=parse_circuit('X 0\nI 1'))
+            expected = [(first,)] + [(second, 0)]*first + [(1,), (1, 0)]*(first*second)
+            self.assertEqual(self.seen, expected*3)
+            self.assertEqual(result['estimates']['acceptance'], first*second)
+            self.assertEqual(result['estimates']['error'], 0)
+
+    def test_recovery_keeps_required_calls_and_single_draws(self):
+        physical = parse_circuit('I 1\nM(1) 0\nDETECTOR rec[-1]\nPOSTSELECT det[0]')
+        first = 'M 0\nDETECTOR rec[-1]\nCONTROL[parity] det[-1] -> ctrl[0]\nCX ctrl[0] 0'
+        known = '\nCONTROL[parity] ctrl[0] -> ctrl[1]\nCX ctrl[1] 0'
+        for extra, records, sampler in (('', [], 'exact_marginal'), ('', [0], 'affine_support'),
+                                        (known, [], 'affine_support'), ('', [], 'affine_support')):
+            plan = compile_circuit(physical, task={'outputs': [1], 'sample_records': records},
+                                   ideal_state=parse_circuit('I 0'), options={'history_sampler': sampler},
+                                   recovery=parse_circuit(first + extra, controllers=self.registry))
+            self.seen.clear()
+            result = run(plan, shots=5)
+            self.assertEqual(result['completed'], 5)
+            count = 2 if extra else 1
+            self.assertEqual(len(self.seen), 5*count if extra or records or sampler == 'exact_marginal' else 0)
+            self.assertEqual(plan.sample(Random(7))['recovery_decoder_calls'], count)
+
     def test_rejected_prefix_uses_its_unselected_mass(self):
         # The first MX has probabilities (2 +/- sqrt(2))/4 and proposal 1/2.
         # A second independent MX must contribute no factor on a stopped draw.

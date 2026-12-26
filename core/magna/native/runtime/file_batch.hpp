@@ -18,7 +18,7 @@ struct FileBatch {
     void advance(CompiledExperiment& run, const ExecutionHooks& hooks, bool diagnostics, size_t count,
             const Stream* stream, Check& check) {
         if(!count) return;
-        run.prepare_projection();
+        run.prepare_batch();
         if(!stream || !run.projection || run.noise.categories.empty() || count == 1) {
             for(size_t j = 0; j < count; j++) {
                 sample(run, hooks, diagnostics);
@@ -26,8 +26,7 @@ struct FileBatch {
             }
             return;
         }
-        size_t branches = !run.sector_support.columns.empty();
-        for(const auto& request : run.observation.protocol) branches += request.pending && !request.affine;
+        const size_t branches = run.observation.proposal_seeds() + !run.sector_support.columns.empty();
         std::vector<ProjectedNoise> block(std::min(count, size_t(32)));
         while(count) {
             auto preview = *stream;

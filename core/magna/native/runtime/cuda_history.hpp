@@ -140,8 +140,7 @@ inline CudaHistoryPlan build_cuda_history(CompiledExperiment& run, const CudaExp
     }
     CudaHistoryKnowledge known;
     size_t observation = 0;
-    auto schedule = [&](const FileControlMetadata& metadata, const std::string& stage, size_t offset,
-                            const std::vector<Frame>& frames) {
+    auto schedule = [&](const FileControlMetadata& metadata, const std::string& stage, size_t offset) {
         for(size_t index = 0; index < metadata.callbacks.size(); index++) {
             const auto& call = metadata.callbacks[index];
             CudaHistorySite site;
@@ -177,20 +176,22 @@ inline CudaHistoryPlan build_cuda_history(CompiledExperiment& run, const CudaExp
                     out.observed_slots.push_back(observation + j);
                 }
             }
-            for(auto index : call.outputs) {
-                site.outputs.push_back(uint32_t(out.sector_bits + out.observations + control_offset + index));
+            // CUDA tasks have one site per request (no guards or requested records).
+            for(auto column : run.observation.requests.at(out.sites.size()).decision_columns) {
+                site.outputs.push_back(uint32_t(out.sector_bits + out.observations + column));
                 auto first = site.columns.size();
                 site.columns.resize(first + 2 * experiment.words);
-                cuda_pack_frame(frames.at(index), experiment.words, site.columns.data() + first);
+                cuda_pack_frame(experiment.engine->decision_frames.at(column), experiment.words,
+                        site.columns.data() + first);
             }
             observation += site.pending.size();
             out.sites.push_back(std::move(site));
         }
         control_offset += metadata.decision_order.size();
     };
-    schedule(run.source.controls, "protocol", 0, experiment.engine->protocol_frames);
+    schedule(run.source.controls, "protocol", 0);
     if(run.source.recovery_controls)
-        schedule(*run.source.recovery_controls, "recovery", run.source.protocol.num_records, experiment.engine->recovery_frames);
+        schedule(*run.source.recovery_controls, "recovery", run.source.protocol.num_records);
     for(auto& site : out.sites) {
         for(const auto& label : site.labels) {
             site.keep.push_back(label >> out.sector_bits);
@@ -423,7 +424,7 @@ struct CudaHistoryReplay {
             }
         } else if(!site.pending.empty()) {
             CudaPhilox rng(shot, cuda_history_seed(seed, index + 2));
-            const auto& request = (site.stage == "protocol" ? run.observation.protocol : run.observation.recovery).at(site.index);
+            const auto& request = run.observation.requests.at(index);
             if(request.affine) word = affine_word(request, sector, frame);
             else {
                 if(!support.zero) {

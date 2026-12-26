@@ -1,6 +1,6 @@
 // Necessary linear conditions for postselection on an incomplete draw.
 #pragma once
-#include "file_plans.hpp"
+#include "observation.hpp"
 namespace magic_native {
 struct SelectionChecks {
     std::vector<Bits> rows;
@@ -8,7 +8,8 @@ struct SelectionChecks {
     std::vector<size_t> ends;
 
     SelectionChecks() = default;
-    SelectionChecks(const ReferenceNetwork& parent, const FileBoundary& engine, const FileControlMetadata& controls) {
+    SelectionChecks(const ReferenceNetwork& parent, const std::vector<Frame>& decisions,
+            const ObservationTemplate& schedule) {
         // Selection caps precede sector and history caps in the acceptance
         // network. Leave every path variable free, including unknown reports.
         const auto& n = *parent.reference;
@@ -23,9 +24,9 @@ struct SelectionChecks {
         // Give it an independent column until its actual frame is known.
         size_t width = n.traced.clifford.n;
         std::vector<std::pair<size_t, size_t>> releases;
-        for(size_t j = 0; j < controls.callbacks.size(); j++) {
-            for(auto output : controls.callbacks[j].outputs) {
-                auto delta = parities(physical, engine.protocol_frames[output].x);
+        for(size_t j = 0; j < schedule.requests.size(); j++) {
+            for(auto output : schedule.requests[j].decision_columns) {
+                auto delta = parities(physical, decisions.at(output).x);
                 if(delta.empty()) continue;
                 delta.each([&](size_t k) { forms[k].first.set(width); });
                 releases.emplace_back(j + 1, width++);
@@ -50,7 +51,7 @@ struct SelectionChecks {
         // After each callback its translation is in the frame, so its
         // remaining unknown increment is zero. Only test new dependencies.
         for(auto [cut, bit] : releases) {
-            if(cut == controls.callbacks.size()) break;
+            if(cut == schedule.requests.size()) break;
             ends.resize(cut + 1, rows.size());
             insert(Bits::unit(bit), 0, {});
             ends.back() = rows.size();
