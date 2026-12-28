@@ -241,6 +241,15 @@ class DecoderBatchTests(unittest.TestCase):
             self.assertEqual(registry.resolve('d').fingerprint, snapshot.resolve('d').fingerprint)
             prepare.assert_called_once()
 
+            with tempfile.TemporaryDirectory() as directory:
+                path = Path(directory)/'controllers.json'
+                path.write_text(json.dumps({'bindings': {'d': spec}}))
+                with patch('magna.file_api._check_batch_config_keys') as check_keys:
+                    for source in (path, str(path)):
+                        loaded = load_controllers(source)
+                        self.assertEqual(loaded.resolve('d').fingerprint, registry.resolve('d').fingerprint)
+                    check_keys.assert_not_called()
+
     def test_invalid_batch_factory_reports_json(self):
         target = __name__+':factory'
         missing = ModuleNotFoundError("No module named 'missing_decoder'")

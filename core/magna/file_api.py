@@ -98,7 +98,9 @@ def load_controllers(path):
             raise ValueError(f'controller binding {name!r} cannot import {target!r}: {exc}') from exc
         config = spec.get('config', {})
         if factory:
-            _check_batch_config_keys(name, config)
+            # The JSON parser already guarantees string keys in files.
+            if not isinstance(path, (str, Path)):
+                _check_batch_config_keys(name, config)
             # Give the factory its own copy of the binding's canonical JSON value.
             prepared_config = json.loads(_controller_config_json(config))
             try:
