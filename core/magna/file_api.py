@@ -57,7 +57,7 @@ def _read_json(value):
 
 def load_controllers(path):
     """Load explicitly authorized installed Python bindings, never circuit code."""
-    from .circuit_file import ControllerRegistry
+    from .circuit_file import ControllerRegistry, _controller_config_json, _require_batch_numpy
     data = _read_json(path)
     if data.get('schema_version', 1) != 1:
         raise ValueError('unsupported controller schema_version')
@@ -70,13 +70,17 @@ def load_controllers(path):
         module, sep, function = target.partition(':')
         if not sep or not module or not function or '.' in function:
             raise ValueError('controller import must be package.module:function')
+        if factory:
+            _require_batch_numpy(name)
         try:
             callback = getattr(importlib.import_module(module), function)
         except (ImportError, AttributeError) as exc:
             raise ValueError(f'controller binding {name!r} cannot import {target!r}: {exc}') from exc
         config = spec.get('config', {})
         if factory:
-            registry.register(name, batch=callback(deepcopy(config)), version=spec['version'], config=config)
+            # Give the factory its own copy of the binding's canonical JSON value.
+            batch = callback(json.loads(_controller_config_json(config)))
+            registry.register(name, batch=batch, version=spec['version'], config=config)
         else:
             registry.register(name, callback, version=spec['version'], config=config)
     return registry

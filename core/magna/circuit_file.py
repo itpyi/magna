@@ -77,6 +77,17 @@ def _controller_error(message, source):
     return ValueError(message if source is None else f"{source}: {message}")
 
 
+def _controller_config_json(config):
+    return json.dumps({} if config is None else config, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+def _require_batch_numpy(name):
+    try:
+        import numpy
+    except ImportError as exc:
+        raise ValueError(f"batch controller {name!r} requires NumPy. Install it with 'python -m pip install numpy'.") from exc
+
+
 @dataclass(frozen=True)
 class ControllerBinding:
     name: str
@@ -93,10 +104,11 @@ class ControllerBinding:
         if self.batch is not None:
             if self.callback is not None or not callable(self.batch):
                 raise TypeError("register one scalar callback or one callable batch decoder")
+            _require_batch_numpy(self.name)
         elif not callable(self.callback):
             raise TypeError("controller callback must be callable")
         # A canonical JSON snapshot makes caller mutations irrelevant.
-        canonical = json.dumps(self.config, sort_keys=True, separators=(",", ":"), allow_nan=False)
+        canonical = _controller_config_json(self.config)
         object.__setattr__(self, "_config_json", canonical)
         object.__setattr__(self, "config", json.loads(canonical))
 
@@ -116,7 +128,12 @@ class ControllerBinding:
                 raise ValueError(f"expected a matrix of shape {(rows, output_count)}")
             if predictions.dtype not in (np.uint8, np.bool_):
                 raise ValueError("expected uint8 or bool outputs")
-            if predictions.dtype == np.uint8 and predictions.size and predictions.max() > 1:
+            if np.ma.is_masked(predictions):
+                raise ValueError("decoder returned a masked decision")
+            # A bool view can encode True with any nonzero byte.
+            if predictions.dtype == np.bool_:
+                predictions = predictions.astype(np.uint8)
+            elif predictions.size and predictions.max() > 1:
                 raise ValueError("decoder returned a non-bit")
             return predictions.tobytes(order="C")
         except Exception as exc:
@@ -157,7 +174,7 @@ class ControllerRegistry:
     def register(self, name, callback=None, *, version, config=None, batch=None):
         if name in self._bindings:
             raise ValueError(f"controller {name!r} is already registered")
-        binding = ControllerBinding(name, version, callback, {} if config is None else config, batch)
+        binding = ControllerBinding(name, version, callback, config, batch)
         self._bindings[name] = binding
         return binding
 

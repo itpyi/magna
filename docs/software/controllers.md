@@ -76,9 +76,11 @@ registry.register("gauge", batch=matching.decode_batch, version="1")
 The batch function takes one read-only, C-contiguous NumPy `uint8` array of shape
 `(draws, inputs)`, with one byte per bit.
 Return a `uint8` or `bool` array of shape `(draws, outputs)` in the same row order.
+Every entry must be a bit. A masked entry fails the whole group before feedback is applied.
 One draw still has a row axis and one output still has a column axis.
 Each row must give the same bits in isolation, regardless of the order or number of rows.
 magna skips empty groups. Only batch bindings require NumPy.
+magna checks for NumPy when you register the binding or load the controller file.
 
 Prepare graphs and other static data once before registration.
 The binding keeps the callable alive across repeated uses of the same name and repeated runs.
@@ -120,6 +122,8 @@ Every non-built-in name in the circuit needs a binding; a missing one is reporte
 For a batch binding, use `"batch_factory": "my_decoder:prepare"` in place of `"import"`.
 When loading the registry, magna calls `prepare(config)` once for that binding
 and keeps the batch callable it returns.
+The factory receives a private copy of the configuration used for the fingerprint,
+with object keys sorted at every level. An omitted or `null` configuration becomes `{}`.
 
 The repository ships a tiny installable decoder package for the examples:
 

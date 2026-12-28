@@ -2,8 +2,15 @@
 from collections import defaultdict
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
+import json
+import os
+from pathlib import Path
 from random import Random
+import subprocess
+import sys
+import tempfile
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
@@ -146,7 +153,7 @@ class DecoderBatchTests(unittest.TestCase):
         self.assertEqual(seen[-1].shape, (1, 1))
 
     def test_bad_output_or_exception_never_retried(self):
-        for bad in ('shape', 'type', 'bits', 'raise'):
+        for bad in ('shape', 'type', 'bits', 'raise', 'mask'):
             calls = []
             def decode(x):
                 calls.append(len(x))
@@ -158,16 +165,84 @@ class DecoderBatchTests(unittest.TestCase):
                     return x.astype(float)
                 if bad == 'bits':
                     return x + 2
+                if bad == 'mask':
+                    return np.ma.array(x.astype(bool), mask=True)
                 raise RuntimeError('broken decoder')
             reg = ControllerRegistry()
             reg.register('d', batch=decode, version='7')
             circuit = parse_circuit('M 0\nDETECTOR rec[-1]\nCONTROL[d] det[0] -> ctrl[0]\nCX ctrl[0] 1',
                                     controllers=reg)
             result = run(circuit, task={'outputs': [1]}, shots=81)
+            self.assertEqual(result['status'], 'failed')
             self.assertEqual(result['completed'], 64)
+            self.assertEqual((result['failed'], result['not_attempted']), (1, 16))
             self.assertEqual(result['failures'][0]['shot'], 64)
             self.assertIn('d@7', result['failures'][0]['message'])
             self.assertEqual(calls, [64, 17])
+
+    def test_boolean_predictions_and_missing_decisions(self):
+        def evaluate(decode, sampler):
+            reg = ControllerRegistry()
+            reg.register('d', batch=decode, version='1')
+            circuit = parse_circuit('M 0\nDETECTOR rec[-1]\nCONTROL[d] det[0] -> ctrl[0]\nCX ctrl[0] 1',
+                                    controllers=reg)
+            return run(circuit, task={'outputs': [1]}, ideal_state=parse_circuit('I 0'),
+                       options={'history_sampler': sampler}, shots=3, seed=7)
+
+        for sampler in ('affine_support', 'exact_marginal'):
+            with self.subTest(sampler=sampler, output='bool'):
+                expected = evaluate(lambda x: np.ones_like(x), sampler)
+                actual = evaluate(lambda x: np.full_like(x, 255).view(bool), sampler)
+                self.assertEqual(actual['status'], 'complete', actual['failures'])
+                self.assertEqual(actual['estimates']['error'], 1)
+                self.assertEqual(actual['estimates'], expected['estimates'])
+            with self.subTest(sampler=sampler, output='partial mask'):
+                def missing(x):
+                    result = np.ma.array(x.copy())
+                    result[-1, 0] = np.ma.masked
+                    return result
+                failed = evaluate(missing, sampler)
+                self.assertEqual(failed['completed'], 0)
+                self.assertIn('masked', failed['failures'][0]['message'])
+
+    def test_factory_receives_canonical_private_config(self):
+        for left, right in ((None, {}), ({'z': 0, 'a': {'y': 2, 'x': 1}}, {'a': {'x': 1, 'y': 2}, 'z': 0})):
+            with self.subTest(config=left), patch(__name__+'.factory', return_value=lambda x: x) as prepare:
+                bindings = []
+                for config in (left, right):
+                    spec = {'version': '1', 'batch_factory': __name__+':factory', 'config': config}
+                    bindings.append(load_controllers({'bindings': {'a': spec}}).resolve('a'))
+                self.assertEqual(bindings[0].fingerprint, bindings[1].fingerprint)
+                self.assertEqual([json.dumps(call.args[0]) for call in prepare.call_args_list],
+                                 [json.dumps(right, sort_keys=True)]*2)
+                prepare.call_args.args[0].clear()
+                self.assertEqual(bindings[1].config, right)
+
+    def test_cli_without_numpy(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root/'c.magna').write_text('M 0\nDETECTOR rec[-1]\nCONTROL[d] det[0] -> ctrl[0]\nCX ctrl[0] 1')
+            (root/'decoder.py').write_text('def prepare(config): return lambda x: x\n'
+                                           'def scalar(bits, config): return bits\n')
+            env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[2]/'core'))
+            for key, name in (('import', 'scalar'), ('batch_factory', 'prepare')):
+                spec = {'version': '1', key: 'decoder:'+name}
+                (root/'bindings.json').write_text(json.dumps({'bindings': {'d': spec}}))
+                for command in ('validate', 'run'):
+                    with self.subTest(binding=key, command=command):
+                        process = subprocess.run(
+                            [sys.executable, '-S', '-c', 'from magna.file_api import main; raise SystemExit(main())',
+                             command, 'c.magna', '--controllers', 'bindings.json', '--json'],
+                            cwd=root, env=env, capture_output=True, text=True, timeout=30)
+                        if key == 'import':
+                            self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
+                            self.assertEqual(json.loads(process.stdout)['status'],
+                                             'valid' if command == 'validate' else 'complete')
+                        else:
+                            self.assertEqual(process.returncode, 2, process.stdout + process.stderr)
+                            result = json.loads(process.stdout)
+                            self.assertEqual(result['status'], 'invalid')
+                            self.assertIn('NumPy', result['error'])
 
     def test_budget_and_empty_groups(self):
         calls = []
