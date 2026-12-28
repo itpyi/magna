@@ -24,6 +24,11 @@ class NativeFileExecution:
                 for inst, binding, _, _ in metadata.callbacks)
         bindings = dict(protocol=callbacks(facade._control_metadata),
                         recovery=callbacks(facade._recovery_control_metadata))
+        sites = [site for controls in (facade._control_metadata, facade._recovery_control_metadata)
+                 if controls is not None for site in controls.callbacks]
+        if sites and all(binding.batch is not None for _, binding, _, _ in sites):
+            bindings['batch'] = tuple(partial(binding.invoke_batch, source=inst.source)
+                                      for inst, binding, _, _ in sites)
         self.handle = _native.make_file_execution(_circuit_handle(facade.circuit),
             None if facade.recovery is None else _circuit_handle(facade.recovery.circuit),
             None if facade.ideal_state is None else facade.ideal_state._native_handle,

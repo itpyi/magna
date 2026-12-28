@@ -63,14 +63,22 @@ def load_controllers(path):
         raise ValueError('unsupported controller schema_version')
     registry = ControllerRegistry()
     for name, spec in data.get('bindings', {}).items():
-        module, sep, function = spec['import'].partition(':')
+        factory = 'batch_factory' in spec
+        if factory and 'import' in spec:
+            raise ValueError('choose one of import and batch_factory')
+        target = spec['batch_factory' if factory else 'import']
+        module, sep, function = target.partition(':')
         if not sep or not module or not function or '.' in function:
             raise ValueError('controller import must be package.module:function')
         try:
             callback = getattr(importlib.import_module(module), function)
         except (ImportError, AttributeError) as exc:
-            raise ValueError(f'controller binding {name!r} cannot import {spec["import"]!r}: {exc}') from exc
-        registry.register(name, callback, version=spec['version'], config=spec.get('config', {}))
+            raise ValueError(f'controller binding {name!r} cannot import {target!r}: {exc}') from exc
+        config = spec.get('config', {})
+        if factory:
+            registry.register(name, batch=callback(deepcopy(config)), version=spec['version'], config=config)
+        else:
+            registry.register(name, callback, version=spec['version'], config=config)
     return registry
 
 

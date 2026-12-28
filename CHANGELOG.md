@@ -7,6 +7,8 @@ Notable changes to magna, newest first.
 
 ### Added
 
+- CPU runs can call a batch decoder once per control site for several draws, including during recovery.
+
 - The CUDA sampler runs tasks with decoder calls, using the default `affine_support` history sampler.
 - An experimental `magna.cuda_multi.MultiGpuCudaSampler` divides a sampling run among several GPUs on one host.
 - An experimental CUDA sampler, `magna.cuda_sampler.CudaSampler`, runs physical and importance sampling
