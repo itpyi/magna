@@ -76,8 +76,10 @@ and it does not limit how small an estimated logical error rate can be.
 Exact queries, likelihood ratios and enumeration use the exact rational values.
 
 Equal occurrence probabilities are grouped and up to 64 independent flags are generated at once
-from packed random bits. The same seed therefore gives the same faults whether draws are taken
-one at a time or in batches, within one package version.
+from packed random bits. Changing the batch size within CPU `run` preserves the seeded sequence.
+A rejected draw can skip history proposals that would consume randomness in `CompiledCircuit.sample`.
+Later draws can then have different faults even with the same initial seed.
+See [seeds and reproducibility](sampling.md#seeds-and-reproducibility).
 
 Importance sampling scales every eligible unguarded error probability by a common factor and
 keeps the relative rates and alternative proportions; see [sampling methods](sampling.md).

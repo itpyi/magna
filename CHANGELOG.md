@@ -17,9 +17,11 @@ Notable changes to magna, newest first.
 
 ### Changed
 
-- On the CPU, `run` can skip the remaining decoder calls when a draw already contradicts postselection.
-  Tasks that reject many draws can run faster. The prepared networks and their resource report are unchanged.
-  Seeded results of tasks with decoder calls and postselection can differ from earlier versions.
+- On the CPU, `run` can sample noisy circuits faster and complete more draws under `max_queries`.
+  When a draw cannot pass postselection, `run` can skip network evaluations
+  and remaining decoder calls, including those in terminal recovery.
+  Compilation can take longer. Skipping a history proposal can change weight diagnostics
+  and later draws for a fixed seed, including comparisons with individual `sample` calls.
 - `run` and `magna run` now compute weight diagnostics for only the first 1,024 draws by default.
   `weight_diagnostics_shots` (Python) and `--weight-diagnostics-shots` (CLI) set this limit.
   Importance sampling can be faster when many draws are rejected.

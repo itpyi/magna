@@ -304,18 +304,15 @@ struct NoiseCounts {
         else if(!plan.count_scientific.empty()) out.scientific_weight = plan.count_scientific[present[0]];
     }
 };
-inline FileNoiseDraw draw_noise(const FileNoisePlan& plan, uint64_t seed, bool sparse, bool skip_conditional = false,
-        NoiseCounts* pending = nullptr) {
-    if(sparse && !plan.has_actions) throw std::invalid_argument("noise action table required");
+// The receiver can consume the selected category immediately. Likelihood
+// counts always follow the physical site, including an invisible action.
+template<class Receive>
+inline NoiseCounts sample_categories(const FileNoisePlan& plan, uint64_t seed, bool skip_conditional, Receive receive) {
     Mt19937_64 rng(seed);
-    FileNoiseDraw out;
-    if(!sparse) out.selected.assign(plan.categories.size(), -1);
     auto counts = plan.absent_counts[skip_conditional];
     std::vector<size_t> present(plan.count_weights.size());
     auto select = [&](size_t j) {
-        auto choice = plan.categories[j]->draw_present(rng);
-        if(sparse) out.selected.push_back(int64_t(plan.offsets[j] + size_t(choice)));
-        else out.selected[j] = choice;
+        receive(j, plan.categories[j]->draw_present(rng));
         if(!plan.factor_groups.empty()) {
             auto table = plan.count_groups[j];
             if(table >= 0) present[size_t(table)]++;
@@ -344,10 +341,20 @@ inline FileNoiseDraw draw_noise(const FileNoisePlan& plan, uint64_t seed, bool s
             }
         }
     }
+    return {std::move(counts), std::move(present)};
+}
+inline FileNoiseDraw draw_noise(const FileNoisePlan& plan, uint64_t seed, bool sparse, bool skip_conditional = false,
+        NoiseCounts* pending = nullptr) {
+    if(sparse && !plan.has_actions) throw std::invalid_argument("noise action table required");
+    FileNoiseDraw out;
+    if(!sparse) out.selected.assign(plan.categories.size(), -1);
+    auto likelihood = sample_categories(plan, seed, skip_conditional, [&](size_t j, int64_t choice) {
+        if(sparse) out.selected.push_back(int64_t(plan.offsets[j] + size_t(choice)));
+        else out.selected[j] = choice;
+    });
     // Groups may interleave in the source. Preserve original action order,
     // including arbitrary ordered Pauli products and report flips.
     if(sparse) std::sort(out.selected.begin(), out.selected.end());
-    NoiseCounts likelihood{std::move(counts), std::move(present)};
     if(pending) *pending = std::move(likelihood);
     else likelihood.complete(plan, out);
     return out;

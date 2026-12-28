@@ -1,6 +1,6 @@
 // Necessary linear conditions for postselection on an incomplete draw.
 #pragma once
-#include "file_plans.hpp"
+#include "observation.hpp"
 namespace magic_native {
 struct SelectionChecks {
     std::vector<Bits> rows;
@@ -8,7 +8,8 @@ struct SelectionChecks {
     std::vector<size_t> ends;
 
     SelectionChecks() = default;
-    SelectionChecks(const ReferenceNetwork& parent, const FileBoundary& engine, const FileControlMetadata& controls) {
+    SelectionChecks(const ReferenceNetwork& parent, const std::vector<Frame>& decisions,
+            const ObservationTemplate& schedule) {
         // Selection caps precede sector and history caps in the acceptance
         // network. Leave every path variable free, including unknown reports.
         const auto& n = *parent.reference;
@@ -23,9 +24,10 @@ struct SelectionChecks {
         // Give it an independent column until its actual frame is known.
         size_t width = n.traced.clifford.n;
         std::vector<std::pair<size_t, size_t>> releases;
-        for(size_t j = 0; j < controls.callbacks.size(); j++) {
-            for(auto output : controls.callbacks[j].outputs) {
-                auto delta = parities(physical, engine.protocol_frames[output].x);
+        for(size_t j = 0; j < schedule.requests.size(); j++) {
+            for(auto output : schedule.requests[j].decision_columns) {
+                const auto& frame = decisions.at(output);
+                auto delta = parities(physical, frame.x);
                 if(delta.empty()) continue;
                 delta.each([&](size_t k) { forms[k].first.set(width); });
                 releases.emplace_back(j + 1, width++);
@@ -50,16 +52,67 @@ struct SelectionChecks {
         // After each callback its translation is in the frame, so its
         // remaining unknown increment is zero. Only test new dependencies.
         for(auto [cut, bit] : releases) {
-            if(cut == controls.callbacks.size()) break;
             ends.resize(cut + 1, rows.size());
             insert(Bits::unit(bit), 0, {});
             ends.back() = rows.size();
         }
     }
+    bool can_exclude_after(size_t cut) const {
+        return cut < ends.size() && ends[cut] < rows.size();
+    }
     bool excludes(const Frame& frame, size_t cut) const {
         if(cut >= ends.size()) return false;
         for(size_t j = cut ? ends[cut - 1] : 0; j < ends[cut]; j++)
             if(rows[j].parity_and(frame.x) != expected.bit(j)) return true;
+        return false;
+    }
+};
+
+// Group checks by their release cut, then by the word of the assignment.
+// Opposite expectations on an aliased bit make that cut impossible.
+struct SymbolChecks {
+    struct Test {
+        size_t word;
+        uint64_t mask, expected;
+    };
+    std::vector<Test> tests;
+    std::vector<size_t> ends;
+    size_t impossible = SIZE_MAX;
+
+    void prepare(const SelectionChecks& selection, const std::vector<Symbol>& ids) {
+        size_t j = 0;
+        for(auto end : selection.ends) {
+            std::map<size_t, Test> words;
+            for(; j < end; ++j) {
+                auto bit = ids[j];
+                bool expected = selection.expected.bit(j);
+                if(bit == no_symbol) {
+                    if(expected) impossible = std::min(impossible, ends.size());
+                    continue;
+                }
+                auto index = bit / 64;
+                auto& word = words.try_emplace(index, Test{index, 0, 0}).first->second;
+                auto mask = uint64_t(1) << (bit % 64);
+                if((word.mask & mask) && bool(word.expected & mask) != expected)
+                    impossible = std::min(impossible, ends.size());
+                word.mask |= mask;
+                if(expected) word.expected |= mask;
+            }
+            for(const auto& entry : words) tests.push_back(entry.second);
+            ends.push_back(tests.size());
+        }
+    }
+    bool can_exclude_after(size_t cut) const {
+        return (cut < impossible && impossible != SIZE_MAX) || (cut < ends.size() && ends[cut] < tests.size());
+    }
+    bool excludes(const Bits& bits, size_t cut) const {
+        if(cut >= impossible) return true;
+        if(cut >= ends.size()) return false;
+        for(size_t j = cut ? ends[cut - 1] : 0; j < ends[cut]; ++j) {
+            const auto& test = tests[j];
+            auto value = test.word < bits.w.size() ? bits.w[test.word] : 0;
+            if((value & test.mask) != test.expected) return true;
+        }
         return false;
     }
 };

@@ -20,7 +20,7 @@ Add `"max_seconds": 600`, for example, to bound the wall-clock time of a run.
 | `max_doubled_path_bits` | compilation | Path variables of a network that pairs the circuit with its conjugate, as probabilities and fidelities do |
 | `max_quotient_rank` | compilation | Phase coordinates left after elimination |
 | `max_terms` | compilation | Stabilizer terms of one prepared decomposition |
-| `max_table_bytes` | compilation | Memory of prepared lookup tables |
+| `max_table_bytes` | preparation | Memory budget for each decomposition's lookup tables and separately for the CPU fault projection table |
 | `max_plans` | runtime | Number of compiled networks kept for reuse |
 | `max_queries` | runtime | Number of network evaluations in a run |
 | `max_seconds` | runtime | Wall-clock time, checked between evaluations |
@@ -31,6 +31,17 @@ Integer limits must be nonnegative (`max_plans` and `max_queries` at least one);
 A running query is not interrupted, so a run can overshoot `max_seconds` by one query.
 `max_queries` and `max_seconds` count from the start of each `run` call; when `run` also compiles,
 the count includes that preparation.
+Once a run has used its last query, it can still complete draws that need no further evaluation.
+On the CPU, if a draw must use another query, sampling stops before the next decoder call.
+If a decoder can still establish rejection without a query, it may run.
+During [weight diagnostics](sampling.md#weight-diagnostics), rejection after a decoder call
+requires a query for the mass of the sampled prefix.
+The time limit still applies to these draws.
+
+The optional [CPU fault projection table](architecture/compiler.md#projecting-faults-onto-queries)
+has its own allowance of `max_table_bytes`.
+If the masks and their indices do not fit, the sampler uses the original Pauli frames and still checks for early rejection.
+The limit does not bound total process memory, temporary workspace or the cache of evaluated draws.
 
 ## Reading the resource report
 

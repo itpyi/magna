@@ -8,8 +8,13 @@
 namespace magic_native {
 // One causal request: a noise guard, a controller call or the sampled records.
 struct ObservationRequest {
-    bool guard = false;
+    enum class Kind { Decoder, Guard, Records };
+    Kind kind = Kind::Decoder;
+    bool recovery = false;
     size_t index = 0, pending = 0;
+    // Callback indices and register names are file-local. Feedback columns
+    // are global, in the order used by the compiled circuit.
+    std::vector<size_t> decision_columns;
     bool affine = false;
     // Per expression: its pending row, if any, and the inserted rows whose
     // reduced values give its already known part.
@@ -19,15 +24,18 @@ struct ObservationRequest {
     // request determines it, and the inserted rows its reduction passes through.
     std::vector<size_t> inserted;
     IndexLists chains;
-    // Affine rows report the parity of their label coordinates on the virtual
-    // sector and of the X components of their physical frame bits.
-    IndexLists sector_bits, frame_bits;
+    // The session already includes the frame or symbol shifts in these labels.
+    IndexLists closed_bits;
     // Other rows are queried on the sampling parent in these coordinates.
     ReferenceRows rows;
 };
 struct ObservationTemplate {
-    std::vector<ObservationRequest> protocol, recovery;
-    std::optional<ObservationRequest> samples;
+    std::vector<ObservationRequest> requests;
+    bool every_call_observes() const {
+        return std::all_of(requests.begin(), requests.end(), [](const auto& request) {
+            return request.kind == ObservationRequest::Kind::Decoder && request.pending;
+        });
+    }
     // Inserted record masks and their sampling-parent coordinates, in order.
     std::vector<Bits> rows;
     ReferenceRows coordinates;
@@ -56,40 +64,28 @@ inline ObservationRequest prepare_request(const std::vector<Bits>& masks, Causal
     auto rows = map(causal.pending);
     r.affine = std::all_of(
             rows.labels.begin(), rows.labels.end(), [&](const Bits& row) { return row.size() <= closed; });
-    std::vector<size_t> chain, bits;
+    std::vector<size_t> chain;
     for(size_t j = 0; j < r.pending; j++) {
         const auto& mask = causal.pending[j];
-        if(r.affine) {
-            r.sector_bits.push(rows.labels[j].indices());
-            bits.clear();
-            mask.each([&](size_t bit) { bits.push_back(map.physical.at(bit)); });
-            r.frame_bits.push(bits);
-        }
+        if(r.affine) r.closed_bits.push(rows.labels[j].indices());
         chain.clear();
         bool inserted = known.insert(mask, 0, &chain).first;
         r.chains.push(chain);
         r.inserted.push_back(inserted ? schedule.rows.size() : ReferenceHistoryLayout::absent);
         if(!inserted) continue;
-        Bits physical;
-        const bool direct = rows.labels[j].size() <= closed;
-        if(direct) mask.each([&](size_t bit) { physical.set(map.physical[bit]); });
-        layout.append(rows.labels[j], direct ? &physical : nullptr);
+        layout.append(rows.labels[j]);
         schedule.rows.push_back(mask);
         schedule.coordinates.labels.push_back(rows.labels[j]);
     }
     if(!r.affine) r.rows = std::move(rows);
     return r;
 }
-// Reported values of an affine request's pending rows under the actual virtual
-// sector and frame.
-inline Bits affine_word(const ObservationRequest& request, const Bits& sector, const Frame& frame) {
+inline Bits affine_word(const ObservationRequest& request, const Bits& actual_closed) {
     Bits word;
+    const auto& rows = request.closed_bits;
     for(size_t j = 0; j < request.pending; j++) {
         int value = 0;
-        for(auto bit = request.sector_bits.begin(j); bit != request.sector_bits.end(j); ++bit)
-            value ^= sector.bit(*bit);
-        for(auto bit = request.frame_bits.begin(j); bit != request.frame_bits.end(j); ++bit)
-            value ^= frame.x.bit(*bit);
+        for(auto bit = rows.begin(j); bit != rows.end(j); ++bit) value ^= actual_closed.bit(*bit);
         if(value) word.set(j);
     }
     return word;
@@ -104,7 +100,9 @@ inline ObservationTemplate prepare_observation(const ReferenceNetwork& parent, c
         return prepare_request(masks, known, parent, map, *layout, out);
     };
     // Guards and calls interleave in instruction order, as the causal loop reaches them.
-    auto stage = [&](const FileControlMetadata& metadata, size_t offset, std::vector<ObservationRequest>& requests) {
+    auto stage = [&](const FileControlMetadata& metadata, bool is_recovery) {
+        const size_t offset = is_recovery ? protocol_records : 0;
+        const size_t decision_offset = is_recovery ? protocol.decision_order.size() : 0;
         size_t callback = 0, conditional = 0;
         while(callback < metadata.callbacks.size() || conditional < metadata.conditional_noise.size()) {
             if(conditional < metadata.conditional_noise.size() &&
@@ -112,25 +110,31 @@ inline ObservationTemplate prepare_observation(const ReferenceNetwork& parent, c
                             metadata.conditional_noise[conditional].instruction <
                                     metadata.callbacks[callback].instruction)) {
                 auto r = request({metadata.conditional_noise[conditional].guard.records << offset});
-                r.guard = true;
+                r.kind = ObservationRequest::Kind::Guard;
+                r.recovery = is_recovery;
                 r.index = conditional++;
-                requests.push_back(std::move(r));
+                out.requests.push_back(std::move(r));
             } else {
+                const auto& call = metadata.callbacks[callback];
                 std::vector<Bits> masks;
-                for(const auto& input : metadata.callbacks[callback].inputs) masks.push_back(input.records << offset);
+                for(const auto& input : call.inputs) masks.push_back(input.records << offset);
                 auto r = request(masks);
+                r.recovery = is_recovery;
                 r.index = callback++;
-                requests.push_back(std::move(r));
+                for(auto output : call.outputs) r.decision_columns.push_back(decision_offset + output);
+                out.requests.push_back(std::move(r));
             }
         }
     };
-    stage(protocol, 0, out.protocol);
+    stage(protocol, false);
     if(!sample_records.empty()) {
         std::vector<Bits> masks;
         for(auto record : sample_records) masks.push_back(Bits::unit(record));
-        out.samples = request(masks);
+        auto r = request(masks);
+        r.kind = ObservationRequest::Kind::Records;
+        out.requests.push_back(std::move(r));
     }
-    if(recovery) stage(*recovery, protocol_records, out.recovery);
+    if(recovery) stage(*recovery, true);
     for(const auto& [purpose, rows] : completed_caps) {
         auto& recipes = out.caps[purpose];
         for(const auto& row : rows) recipes.push_back(layout->resolve(row));

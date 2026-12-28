@@ -10,10 +10,11 @@ struct FileBatch {
     HistoryEfficiency efficiency;
     std::vector<std::vector<int>> records;
     // Storage reused by sample(); it carries nothing from one draw to the next.
+    Bits symbols;
     std::vector<std::optional<ScientificValue>> row;
     size_t count() const { return values.count; }
     void sample(CompiledExperiment& run, const ExecutionHooks& hooks, bool diagnostics) {
-        auto result = run.sample_batch(hooks, diagnostics);
+        auto result = run.sample_batch(hooks, diagnostics, symbols);
         HistoryContribution computed;
         const auto* contribution = result.unit_contribution.get();
         row.clear();

@@ -33,12 +33,13 @@ inline BoundaryTotalsResult evaluate_totals(const BoundaryTotalsData& totals, co
     for(size_t j = 0; j < input.size(); j++) {
         std::vector<Scalar> values;
         auto frame = totals.plan->assignment_transport().fault_frame(input[j].faults, false);
+        QueryInput shared(frame);
         for(size_t k = 0; k < totals.queries.size(); k++) {
             const auto& q = totals.queries[k];
             events.resize(totals.prefix.size());
             events.insert(events.end(), q.events.begin(), q.events.end());
             auto start = std::chrono::steady_clock::now();
-            auto result = totals.plan->query(input[j], {}, events, outcomes[k], q.x, q.z, false, ws, true, &frame);
+            auto result = totals.plan->query(input[j], {}, events, outcomes[k], q.x, q.z, false, ws, true, &shared);
             values.push_back(boundary_sum(result.terms, {}, {}, ws));
             if(j + 1 == input.size()) {
                 out.last_seconds.push_back(

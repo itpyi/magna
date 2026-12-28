@@ -108,24 +108,63 @@ With `affine_support`, the complete weight of a draw is the noise weight times t
 `weights.ess` includes both factors. A history whose proposal lands on an interference zero
 contributes zero weight and stays in the averages.
 
+## Draws stopped early
+
+The faults and reported flips of a draw can already contradict a `POSTSELECT` condition.
+On the CPU, `run` can then end the draw early.
+The draw counts toward `shots` and stays in the averages with zero accepted mass and zero error mass.
+The same checks apply with or without a [terminal recovery](tasks.md#add-a-terminal-recovery).
+What is skipped depends on whether the task samples measurement bits.
+
+### Tasks that sample no measurement bits
+
+A task with no external decoders, no [conditional error channels](noise.md#conditional-error-channels)
+and no `sample_records` samples only faults; its inspect report shows `compilation.sampled_history` as `false`.
+If the physical circuit has a `POSTSELECT` condition,
+`run` tests each draw right after drawing its faults and does not evaluate a draw that fails the test.
+
+What this means for your run:
+
+- **Estimates, standard errors and weight diagnostics** are the same as without the test.
+  A stopped draw would have been evaluated to zero accepted mass, and it keeps its noise weight.
+- **Resources**: the prepared networks and their [representation ranks](architecture/compiler.md#reading-the-inspect-report) stay the same.
+  A stopped draw counts no evaluation, so `resources.queries` can be lower
+  and a run limited by `max_queries` can complete more draws.
+- **Run time** falls most when postselection rejects many draws.
+  Preparing the [table of fault effects](architecture/compiler.md#projecting-faults-onto-queries)
+  can increase compilation time. All runs of the same compiled task reuse it.
+
+The test does not find every rejected draw. A draw can pass it and still have zero acceptance,
+for example because of quantum interference; `run` then evaluates it as usual.
+
+`CompiledCircuit.sample`, [exact enumeration](enumeration.md) and the [CUDA sampler](cuda.md) do not apply this test.
+[Compilation and sampling](architecture/compiler.md#stopping-a-draw-early) explains how the test works.
+
 ### Skipped decoder calls
 
 Faults, reported flips and earlier decisions can contradict a `POSTSELECT` condition
 whatever the remaining decoders return.
-With `affine_support`, `run` on the CPU checks for this before each decoder call.
-When it finds a contradiction, it skips the remaining calls and counts the draw as rejected.
+With `affine_support`, CPU `run` treats the physical circuit and recovery as one sequence of decoder calls.
+It tests each condition as soon as the relevant faults and decisions are known.
+A failed check ends the draw immediately. The remaining calls and history proposals consume no randomness.
+For example, the last decoder decision in the physical circuit can rule out postselection
+before the first recovery decoder runs.
 
 It does this for tasks that meet all of these conditions:
 
-- The circuit has a `POSTSELECT` condition and at least one external decoder.
+- The physical circuit has a `POSTSELECT` condition.
+- The physical circuit or recovery has at least one external decoder.
 - Every external decoder call reads at least one measurement bit that the bits read by earlier calls do not determine.
 - The task requests no `sample_records`.
-- The circuit has no [conditional error channels](noise.md#conditional-error-channels), and the task has no terminal recovery.
+- The circuit has no [conditional error channels](noise.md#conditional-error-channels).
 
 What this means for your run:
 
 - **Estimates** of acceptance and joint error remain unbiased. Skipped draws count toward `shots` and stay in the averages with zero accepted mass.
   The conditional error is a ratio of these two, so it can be biased at finite sample sizes, with or without skipped calls.
+- **Fixed seeds** reproduce a [run with the same settings](#seeds-and-reproducibility).
+  After a skipped proposal, later faults, histories and estimates can differ from repeated
+  `CompiledCircuit.sample` calls with the same initial seed.
 - **Resources**: the prepared networks and their [representation ranks](architecture/compiler.md#reading-the-inspect-report) stay the same.
   The number of evaluations during the run, `resources.queries`, can be lower.
 - **Run time** falls most when many draws are stopped and the decoders are slow. When few are stopped, expect about the same time.
@@ -260,6 +299,11 @@ A failed pilot reports `status: "failed"`; an inconclusive one `status: "inconcl
 
 ## Seeds and reproducibility
 
-The same package version and seed reproduce faults, histories and decoder calls exactly.
-Changing the version can change the seeded stream even when the physical distribution is unchanged,
-so compare versions through estimates and uncertainties, not individual draws.
+For deterministic decoders, use the same package version, API, configuration and seed
+to reproduce faults, sampled histories and decoder calls for the same completed draws.
+Changing the internal batch size or progress interval leaves the sequence within CPU `run` unchanged.
+
+A stopped draw leaves unused random numbers for the next draw.
+An individual `CompiledCircuit.sample` call follows the full history, so its next draw can start at a different point.
+Versions can also consume randomness differently.
+Compare acceptance and joint error across versions or APIs using their estimates and standard errors.

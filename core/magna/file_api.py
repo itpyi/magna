@@ -271,11 +271,7 @@ class CompiledCircuit:
         self._execution_options = dict(self.options)
         self._compilation = dict(status='validated', query_families={})
         if _prepare:
-            try: self._prepare_task()
-            except (RuntimeError, ValueError, ArithmeticError, MemoryError) as exc:
-                self._compilation['status'] = 'failed'
-                exc.compiled_task = self
-                raise
+            self._prepare_task()
 
     @property
     def target_records(self):
@@ -293,17 +289,24 @@ class CompiledCircuit:
         if self.options != self._execution_options:
             self._execution.configure(self.options)
             self._execution_options = dict(self.options)
-            self._compilation['status'] = 'configuration_changed'
+            if not self._execution.state(False)['complete']:
+                self._prepare_task()
 
     def _prepare_task(self):
         tick = monotonic()
         try:
             self._execution.prepare()
+        except (RuntimeError, ValueError, ArithmeticError, MemoryError) as exc:
+            self._compilation = dict(status='failed', query_families={}, preparation_seconds=monotonic()-tick)
+            exc.compiled_task = self
+            raise
         finally:
             state = self._sync_execution(details=True)
         self._compilation = dict(status='complete', query_families=state['query_families'],
             compiler_diagnostics=state['compiler_diagnostics'],
-            resource_summary=state['resource_summary'],
+            resource_summary=dict(state['resource_summary'],
+                proposal_arithmetic_payload_bytes=state['proposal_arithmetic_payload_bytes'],
+                network_arithmetic_payload_bytes=state['network_arithmetic_payload_bytes']),
             preparation_seconds=monotonic()-tick,
             conditional_noise=state['conditional_noise'], sampled_history=state['sampled_history'],
             guarded_noise_coverage='fixed reference networks with causal Pauli assignments' if self.noise_schedule.guarded else 'fixed template',
@@ -378,8 +381,11 @@ def _format_weight_summary(result, schedule, history_sampler):
         likelihood_ratio=1 if schedule.sampling['method'] == 'physical' else None,
         ess_scope='noise weights only; not a guarantee of error-rate precision')
     if history_sampler == 'affine_support':
-        result.update(convention='original-noise likelihood ratio times complete history mass / history proposal probability',
-                      likelihood_ratio=None, ess_scope='complete importance weights; not a guarantee of target-fidelity precision')
+        result.update(convention=('original-noise likelihood ratio times history mass / history proposal probability '
+                                  '(both history terms use only the sampled prefix on early rejection)'),
+                      likelihood_ratio=None,
+                      ess_scope=('importance weights for noise and history (sampled prefix on early rejection). '
+                                 'ESS does not guarantee target-fidelity precision.'))
     return result
 
 
@@ -460,23 +466,25 @@ def _run(circuit, *, shots, seed, task, options, controllers, ideal_state, recov
         if fixed:
             raise ValueError('a compiled circuit already fixes its '+', '.join(fixed)+'; pass them to compile_circuit')
         compiled = circuit
-        if compiled._compilation['status'] in ('validated', 'failed'):
+        if compiled._compilation['status'] == 'validated' or (
+                compiled._compilation['status'] == 'failed' and compiled.options == compiled._execution_options):
             raise ValueError('this compiled circuit has not completed preparation; compile it again')
         baseline = compiled._execution.state(False)
         compiled._execution.begin_run()
-    else:
-        try:
+    try:
+        if baseline is not None:
+            compiled._configure_execution()
+        else:
             compiled = compile_circuit(circuit, task=task, options=options, controllers=controllers,
                                        ideal_state=ideal_state, recovery=recovery, sampling=sampling)
-        except (ResourceLimit, MemoryError) as exc:
-            if not hasattr(exc, 'compiled_task'): raise
-            compiled = exc.compiled_task; preparation_failed = True
-            failures.append(dict(phase='preparation', shot=None, type=type(exc).__name__, message=str(exc)))
+    except (ResourceLimit, MemoryError) as exc:
+        if not hasattr(exc, 'compiled_task'): raise
+        compiled = exc.compiled_task; preparation_failed = True
+        failures.append(dict(phase='preparation', shot=None, type=type(exc).__name__, message=str(exc)))
     rng = Random(seed); batch = _native.make_file_batch()
     if report_diagnostics and not cutoff and not preparation_failed:
         _print_weight_diagnostics(shots, _native.file_batch_efficiency(batch))
     sampling_started = monotonic(); sampling_seconds = 0.; completed = 0
-    compiled._configure_execution()
     try:
         while not preparation_failed and completed < shots:
             # End a native batch at the cutoff without moving progress reports.

@@ -55,10 +55,53 @@ Exact enumeration runs the same steps for every low-weight fault pattern and eve
 history it can reach, and sums the masses instead of averaging them.
 Both keep draws with zero acceptance, and both use the same target overlap.
 
+## Projecting faults onto queries
+
+For eligible CPU tasks, `compile_circuit` prepares the fault map, the input indices of all three networks
+and the schedule of postselection checks before returning.
+The first and subsequent calls to `run` reuse these data. A new seed or query budget requires no recompilation.
+For example, an X just before a T gate and an X just after it can give the same output Pauli.
+Only the first reverses the rotation. Keeping the output Pauli alone would lose that distinction.
+
+**Draw physical errors.** Each noise site still chooses at most one alternative from its original
+distribution or the importance proposal. The sampler accounts for the likelihood of that choice
+even when it changes no network input.
+
+**Update shared symbols.** A symbol is a bit that tells a network whether to flip one of its inputs.
+The compiler records which rotation signs, phase corrections, boundary shifts and observable signs
+each fault, readout flip and external decision changes. It includes the target's own transport.
+Inputs that respond identically to every column and have the same fixed offset share one bit.
+Identically zero inputs need no bit.
+
+Each draw starts with the fixed offset. As the sampler chooses faults, it XORs their masks into the shared bits.
+A two-qubit Pauli channel combines four X and Z masks to cover its 15 alternatives.
+Explicit correlated alternatives can each have their own mask.
+Equal masks share storage, even across sites with different probabilities.
+
+**Read the symbols.** The networks read the shared bits by index in their own query order.
+The sampling network updates only the affected rotations and closed labels when the assignment changes.
+The sector and the reported history remain separate. Each decoder sees only its declared inputs.
+Its returned decisions toggle the corresponding symbols before the next query.
+The acceptance and fidelity networks evaluate the exact masses.
+Without sampled histories, identical assignments can reuse cached masses, including the target overlap.
+
+The table stores packed words, using indexed nonzero words when that costs less.
+Preparation budgets the masks, site descriptors, reader indices and checks against
+[`max_table_bytes`](../options.md#options). If preparation would exceed the allowance,
+the sampler keeps the original frame transport and checks postselection on the frame.
+
+This table is used for noisy tasks without sampled histories and for noisy `affine_support` tasks with decoders.
+When a task includes a terminal recovery, its decision columns follow those of the physical circuit.
+The two files can use the same register numbers without sharing decisions.
+Guarded channels, requested records and sampled histories with `exact_marginal`
+use the original frame transport, as do individual `sample` calls, enumeration and CUDA.
+Building the table costs time and memory, so a short run can take longer.
+
 ## Stopping a draw early
 
-On the CPU, `run` can end a draw before every decoder has run.
-[Skipped decoder calls](../sampling.md#skipped-decoder-calls) lists the tasks this applies to.
+On the CPU, `run` can end a draw before any network evaluation, even on tasks without decoders.
+It can also end a draw immediately after any decoder call, including the last one.
+[Draws stopped early](../sampling.md#draws-stopped-early) lists the tasks this applies to.
 
 The check changes nothing in the reference networks.
 Postselection stays fixed while the acceptance and fidelity networks are eliminated,
@@ -72,9 +115,19 @@ Preparation derives the check from the acceptance network it has already built:
 3. What remains are parity conditions on the faults, reported flips and decisions made so far.
    Each condition is assigned to the first point in the draw where it no longer involves an unknown.
 
-During a draw the sampler tests the conditions that have become available, first after drawing the faults
-and then before each later decoder call.
-If one fails, no measurement history or later decision can satisfy postselection, and the draw ends with zero accepted mass.
+These checks are linear combinations of the acceptance event shifts.
+Two checks with the same fault dependence can still have different expected values or become available at different times.
+The sampler tests conditions due at the same point together, one packed word at a time.
+It can test the initial conditions immediately after drawing the faults.
+It then follows one compiled sequence of decoder calls across both files,
+testing newly available conditions after each decision.
+For example, a decision from the last physical decoder may enable a check before the first recovery call.
+Recovery decisions cannot change an earlier `POSTSELECT` flag, so their columns contribute nothing to that check.
+A decision that changes a later rotation can leave an earlier check independent of that decision.
+If a check fails, no measurement history or later decision can satisfy postselection.
+The draw ends with zero acceptance and joint error contributions.
+Once the query budget is exhausted, a decoder can still run if its decision could establish a rejection
+that costs no queries. A requested weight diagnostic can itself require a query for the sampled prefix.
 The conditions are necessary but not sufficient: they do not see a history whose amplitudes cancel.
 Such a draw continues, and the acceptance network gives it zero mass.
 
@@ -82,12 +135,16 @@ The weight of a stopped draw is its noise weight times a history factor.
 That factor is the probability of the sampled part of the history, before postselection, divided by its proposal probability.
 It is one if no history was sampled.
 
+Skipped proposals consume no seeds, even when their support would depend on later feedback.
+Subsequent draws can therefore differ from individual `sample` calls.
+See [seeds and reproducibility](../sampling.md#seeds-and-reproducibility).
+
 ## Reading the inspect report
 
 | Field | Meaning |
 |---|---|
 | `query_families` | The prepared reference networks, grouped by stage: `protocol` for the physical circuit (named `recovery` when the task has a terminal recovery, which is compiled together with it) and `target` for the fidelity network. Each entry names its `purpose` (`acceptance`, `fidelity`, `sampling`, or `sampling_capped` for the `affine_support` view of the sampling network), the number of phase coordinates left after elimination, its nonzero term count, the bound on its decomposition size, its preparation time, its `reference_outcomes` and which resource guarantees were established within the configured limits |
-| `resource_summary` | The largest and the summed decomposition bounds over all prepared networks |
+| `resource_summary` | The largest and summed decomposition bounds and the prepared arithmetic payload in bytes. `network_arithmetic_payload_bytes` includes `proposal_arithmetic_payload_bytes`, which covers the history proposal, caps, checks and any shared symbol table. These counts exclude allocation overhead and temporary workspace. |
 | `compiler_diagnostics` | Per stage: rotation layer sizes, which layer was kept on shared coordinates, phase-copy ancillas, Clifford gate count and path variables (see below) |
 | `sampled_history`, `conditional_noise` | Whether measurement bits are sampled, and whether guarded channels are present |
 | `reference_scope`, `guarded_noise_coverage` | Fixed descriptions of how the prepared networks cover later queries and guarded error channels |

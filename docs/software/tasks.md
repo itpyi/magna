@@ -108,6 +108,8 @@ with its own file-local record and register numbering.
 Write it with zero report-flip probability.
 Its measurement outcomes are averaged, and its decoders receive their inputs from the
 [history sampler](sampling.md#history-samplers), like decoders in the physical circuit.
+If the physical circuit cannot pass postselection, CPU `run` can
+[skip recovery decoder calls](sampling.md#skipped-decoder-calls).
 An empty or omitted recovery is the identity. Recovery requires an ideal target.
 
 `tests/fixtures/terminal-recovery` is a three-file example: a deterministic X fault on an
