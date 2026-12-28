@@ -124,6 +124,8 @@ When loading the registry, magna calls `prepare(config)` once for that binding
 and keeps the batch callable it returns.
 The factory receives a private copy of the configuration used for the fingerprint,
 with object keys sorted at every level. An omitted or `null` configuration becomes `{}`.
+When passing a Python dictionary to `load_controllers`, use string keys in every
+batch configuration object, including objects nested in arrays.
 
 The repository ships a tiny installable decoder package for the examples:
 

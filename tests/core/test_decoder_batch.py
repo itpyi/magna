@@ -15,6 +15,7 @@ from unittest.mock import patch
 import numpy as np
 
 from magna import ControllerRegistry, compile_circuit, load_controllers, parse_circuit, run, _native
+from magna.file_api import main
 from tests.support.cuda_reference import PhiloxStream
 
 
@@ -217,6 +218,54 @@ class DecoderBatchTests(unittest.TestCase):
                                  [json.dumps(right, sort_keys=True)]*2)
                 prepare.call_args.args[0].clear()
                 self.assertEqual(bindings[1].config, right)
+
+    def test_factory_config_keys_survive_registry_snapshot(self):
+        spec = {'version': '1', 'batch_factory': __name__+':factory'}
+        with patch(__name__+'.factory', return_value=lambda x: x) as prepare:
+            for config in ({2: 0, 10: 1}, {'a': [{1: 0, '1': 1}]}, {'a': ({False: 0},)}):
+                with self.subTest(config=config):
+                    spec['config'] = config
+                    with self.assertRaisesRegex(ValueError, "binding 'd'.*string keys"):
+                        load_controllers({'bindings': {'d': spec}})
+                    prepare.assert_not_called()
+            cycle = []
+            cycle.append(cycle)
+            spec['config'] = cycle
+            with self.assertRaisesRegex(ValueError, 'Circular reference'):
+                load_controllers({'bindings': {'d': spec}})
+            prepare.assert_not_called()
+            spec['config'] = {'2': 0, '10': 1}
+            registry = load_controllers({'bindings': {'d': spec}})
+            self.assertEqual(list(prepare.call_args.args[0]), ['10', '2'])
+            snapshot = registry.snapshot()
+            self.assertEqual(registry.resolve('d').fingerprint, snapshot.resolve('d').fingerprint)
+            prepare.assert_called_once()
+
+    def test_invalid_batch_factory_reports_json(self):
+        target = __name__+':factory'
+        missing = ModuleNotFoundError("No module named 'missing_decoder'")
+        with tempfile.TemporaryDirectory() as directory, patch(__name__+'.factory', side_effect=missing):
+            root = Path(directory)
+            circuit = root/'c.magna'
+            circuit.write_text('M 0\nDETECTOR rec[-1]\nCONTROL[d] det[0] -> ctrl[0]\nCX ctrl[0] 1')
+            bindings = root/'bindings.json'
+            for value in (None, True, {}, target):
+                bindings.write_text(json.dumps({'bindings': {'d': {'version': '1', 'batch_factory': value}}}))
+                for command in ('validate', 'run'):
+                    with self.subTest(target=value, command=command):
+                        out = StringIO()
+                        with redirect_stdout(out):
+                            code = main([command, str(circuit), '--controllers', str(bindings), '--json'])
+                        self.assertEqual(code, 2)
+                        result = json.loads(out.getvalue())
+                        self.assertEqual(result['status'], 'invalid')
+                        self.assertIn("binding 'd'", result['error'])
+                        if value == target:
+                            self.assertIn(target, result['error'])
+                            self.assertIn('missing_decoder', result['error'])
+            with self.assertRaises(ValueError) as caught:
+                load_controllers({'bindings': {'d': {'version': '1', 'batch_factory': target}}})
+            self.assertIs(caught.exception.__cause__, missing)
 
     def test_cli_without_numpy(self):
         with tempfile.TemporaryDirectory() as directory:
