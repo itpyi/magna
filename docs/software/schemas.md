@@ -65,6 +65,14 @@ The enumeration result and the `magna validate` report carry the same version.
 | `failures` | List of `{phase, shot, type, message}` |
 | `sampled_records` | Per-draw values of the task's `sample_records`, or `null` |
 
+On a sampling failure, `completed` counts the draws already included in the statistics.
+The first uncommitted draw has zero-based index `failures[0].shot` equal to `completed`.
+It counts as one `failed` draw. All later draws count as `not_attempted`,
+even if a [batch decoder](controllers.md#batch-decoders) already received their inputs.
+For example, if the second of two calls with 64 and 17 rows fails,
+the run reports 64 completed, 1 failed and 16 not attempted.
+A preparation failure leaves all requested draws in `not_attempted`.
+
 `weights.completed` and `efficiency.completed` count the draws covered by [weight diagnostics](sampling.md#weight-diagnostics):
 the smaller of `weight_diagnostics_shots` (default 1,024) and the top-level `completed`, also when a run fails part way.
 The estimates and standard errors use every completed draw.

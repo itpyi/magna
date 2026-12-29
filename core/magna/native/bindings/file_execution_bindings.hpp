@@ -443,14 +443,27 @@ PyObject* advance_file_batch(PyObject*, PyObject* args) {
         if(!owner || !batch) return nullptr;
         auto count = natural(raw_count);
         auto hooks = execution_hooks(*owner, rng);
+        if(auto* sites = PyDict_GetItemString(owner->callbacks, "batch")) {
+            hooks.batch = [sites](size_t site, const std::vector<uint8_t>& data, size_t rows, size_t width) {
+                CallbackGIL gil;
+                Seq callbacks(sites);
+                Object inputs(PyBytes_FromStringAndSize(reinterpret_cast<const char*>(data.data()),
+                        Py_ssize_t(data.size())));
+                Object result(PyObject_CallFunction(callbacks[site], "Onn", inputs.p,
+                        Py_ssize_t(rows), Py_ssize_t(width)));
+                if(!PyBytes_Check(result.p)) throw std::invalid_argument("expected batch output bytes");
+                auto* bytes = reinterpret_cast<const uint8_t*>(PyBytes_AS_STRING(result.p));
+                return std::vector<uint8_t>(bytes, bytes + PyBytes_GET_SIZE(result.p));
+            };
+        }
         CompiledExperiment::ExclusiveUse use(*owner->run);
         PythonRandomStream stream(rng);
         if(stream.native) hooks.seed = [&stream]() { return stream.next64(); };
         try {
             native_work([&]() {
                 SignalCheck signals;
-                for(size_t j = 0; j < count; j++) {
-                    batch->sample(*owner->run, hooks, diagnostics);
+                for(size_t j = 0; j < count;) {
+                    j += batch->advance(*owner->run, hooks, diagnostics, count - j);
                     signals();
                 }
                 return 0;

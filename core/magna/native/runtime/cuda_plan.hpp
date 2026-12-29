@@ -4,6 +4,7 @@
 #pragma once
 #include "file_execution.hpp"
 #include "noise.hpp"
+#include "../foundation/philox.hpp"
 #include <array>
 #include <cstdint>
 #include <limits>
@@ -166,37 +167,11 @@ inline CudaExperimentPlan build_cuda_experiment(CompiledExperiment& run) {
     return out;
 }
 
-// Philox4x32-10 addressed by (draw index, block counter), as in noise_sampling.cu.
-struct CudaPhilox {
-    uint64_t shot, seed, block = 0, saved = 0;
-    bool has_saved = false;
-    CudaPhilox(uint64_t s, uint64_t k) : shot(s), seed(k) {}
-    uint64_t operator()() {
-        if(has_saved) { has_saved = false; return saved; }
-        uint32_t a = uint32_t(shot), b = uint32_t(shot >> 32);
-        uint32_t c = uint32_t(block), d = uint32_t(block >> 32);
-        uint32_t k0 = uint32_t(seed), k1 = uint32_t(seed >> 32);
-        block++;
-        for(unsigned round = 0; round < 10; round++) {
-            uint64_t p0 = uint64_t(0xd2511f53U) * a, p1 = uint64_t(0xcd9e8d57U) * c;
-            a = uint32_t(p1 >> 32) ^ b ^ k0;
-            b = uint32_t(p1);
-            c = uint32_t(p0 >> 32) ^ d ^ k1;
-            d = uint32_t(p0);
-            k0 += 0x9e3779b9U;
-            k1 += 0xbb67ae85U;
-        }
-        saved = uint64_t(c) | (uint64_t(d) << 32);
-        has_saved = true;
-        return uint64_t(a) | (uint64_t(b) << 32);
-    }
-};
-
 // CPU reference of fused_noise for draw `shot`: writes its frame, appends the
 // chosen action IDs to `actions` when given, and returns the weighted-site count.
 inline size_t cuda_reference_draw(const FileNoisePlan& noise, const CudaExperimentPlan& plan,
         uint64_t seed, uint64_t shot, uint64_t* frame, std::vector<uint32_t>* actions) {
-    CudaPhilox rng(shot, seed);
+    Philox rng(shot, seed);
     size_t stride = 2 * plan.words, weight_count = 0;
     std::copy(plan.base.begin(), plan.base.end(), frame);
     auto select = [&](size_t site) {

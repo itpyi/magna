@@ -175,6 +175,8 @@ struct ExecutionHooks {
     std::function<uint64_t()> seed;
     std::function<std::vector<int>(const std::string&, size_t, const std::vector<int>&, size_t)> controller;
     std::function<Bits(const StabilizerTerms&, size_t)> branch;
+    // Site, row-major inputs, active rows and declared output width.
+    std::function<std::vector<uint8_t>(size_t, const std::vector<uint8_t>&, size_t, size_t)> batch;
 };
 struct CompiledExperiment {
     // One thread at a time uses a compiled experiment; nested use on that thread
@@ -776,6 +778,7 @@ public:
     }
 
 private:
+    friend struct FileBatch;
     // One physical draw's existing local state. No cache or network owner lives here.
     struct CausalSample {
         CompiledExperiment& run;
@@ -960,6 +963,10 @@ private:
             }
             if(!added.empty()) protocol_assignment.append(engine->plan->compiled.plan, engine->pack(added, {}).faults);
         }
+        void feedback(size_t column) {
+            if(symbols) run.symbol_plan->faults.feedback(*symbols, column);
+            else protocol_assignment.apply(engine->decision_frames[column]);
+        }
         bool observe(bool diagnostics) {
             if(stop_before(0, diagnostics)) return false;
             prepare_sector_draw();
@@ -993,18 +1000,17 @@ private:
                 else result.decoder_calls++;
                 for(size_t k = 0; k < out.size(); k++) {
                     state[metadata.decision_order.at(call.outputs[k])] = out[k];
-                    if(!out[k]) continue;
-                    auto column = request.decision_columns[k];
-                    if(symbols) run.symbol_plan->faults.feedback(*symbols, column);
-                    else protocol_assignment.apply(engine->decision_frames[column]);
+                    if(out[k]) feedback(request.decision_columns[k]);
                 }
                 if(stop_before(cut + 1, diagnostics)) return false;
             }
             return true;
         }
         HistoryResult finish(bool diagnostics, bool pending_weight) {
+            return finish_observed(observe(diagnostics), diagnostics, pending_weight);
+        }
+        HistoryResult finish_observed(bool complete, bool diagnostics, bool pending_weight) {
             const auto& schedule = run.observation;
-            const bool complete = observe(diagnostics);
             result.sampled_parities = observed.size();
             if(!complete) {
                 run.context.check_time(run.limits);
@@ -1046,11 +1052,9 @@ public:
     }
     // Aggregate-only draw. The likelihood of a zero row and the unselected
     // mass under an affine proposal are never exposed to single-draw callers.
-    HistoryResult sample_batch(const ExecutionHooks& hooks, bool diagnostics, Bits& symbols) {
-        CausalSample draw_state(*this, hooks, false);
-        NoiseCounts counts;
+    void start_batch_draw(CausalSample& draw_state, Bits& symbols, NoiseCounts& counts, bool pending) {
+        const auto& hooks = draw_state.hooks;
         if(!selection_checks.rows.empty()) draw_state.checks = &selection_checks;
-        const bool pending = !diagnostics && !noise.factor_powers.empty();
         if(symbol_plan) {
             const auto& map = symbol_plan->faults;
             map.start(symbols);
@@ -1063,6 +1067,12 @@ public:
             }
         } else draw_state.result.noise = draw(hooks, pending ? &counts : nullptr);
         draw_state.initialize();
+    }
+    HistoryResult sample_batch(const ExecutionHooks& hooks, bool diagnostics, Bits& symbols) {
+        CausalSample draw_state(*this, hooks, false);
+        NoiseCounts counts;
+        const bool pending = !diagnostics && !noise.factor_powers.empty();
+        start_batch_draw(draw_state, symbols, counts, pending);
         auto result = draw_state.finish(diagnostics, pending);
         if(pending && !result.masses.acceptance.zero()) counts.complete(noise, result.noise);
         return result;

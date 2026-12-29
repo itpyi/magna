@@ -62,6 +62,41 @@ print(result["status"])
 
 The `version` string is recorded in the result's fingerprints so that runs identify the decoder used.
 
+## Batch decoders
+
+When a decoder already accepts a matrix of shots, register its prepared method directly.
+For example, a PyMatching graph can supply the decision bits
+when its syndrome and prediction columns agree with the circuit's declared inputs and outputs.
+
+```python
+registry = ControllerRegistry()
+registry.register("gauge", batch=matching.decode_batch, version="1")
+```
+
+The batch function takes one read-only, C-contiguous NumPy `uint8` array of shape
+`(draws, inputs)`, with one byte per bit.
+Return a `uint8` or `bool` array of shape `(draws, outputs)` in the same row order.
+Every entry must be a bit. A masked entry fails the whole group before feedback is applied.
+One draw still has a row axis and one output still has a column axis.
+Each row must give the same bits in isolation, regardless of the order or number of rows.
+magna skips empty groups. Only batch bindings require NumPy.
+magna checks for NumPy when you register the binding or load the controller file.
+
+Prepare graphs and other static data once before registration.
+The binding keeps the callable alive across repeated uses of the same name and repeated runs.
+Record parameters that affect decisions in `config` and change `version` when the algorithm changes.
+Both enter the binding fingerprint. A prepared batch method receives only its input array.
+
+CPU `run` groups up to 64 draws at each instruction when all participating decoders use
+batch bindings, noise is unconditional, the sampler is `affine_support` and no records are requested.
+Each instruction gathers surviving rows separately, including in recovery.
+Feedback takes effect before the next dependent report.
+A callback error or invalid matrix stops the run without retrying the group.
+The completed prefix ends before this group, and the failure index is the first uncommitted draw.
+With `max_queries` or `max_seconds`, the group size is one to enforce budgets in draw order.
+Individual samples, mixed bindings, other history samplers, requested records, guarded noise,
+enumeration and GPU runs keep their usual scheduling and supply one row per batch callback.
+
 ## Register functions from a JSON file
 
 The command line takes `--controllers controllers.json`:
@@ -83,6 +118,14 @@ The command line takes `--controllers controllers.json`:
 that runs the simulator, either installed or on `PYTHONPATH`.
 `load_controllers(path)` builds the same registry in Python and imports every module when it loads the file.
 Every non-built-in name in the circuit needs a binding; a missing one is reported when the circuit is loaded.
+
+For a batch binding, use `"batch_factory": "my_decoder:prepare"` in place of `"import"`.
+When loading the registry, magna calls `prepare(config)` once for that binding
+and keeps the batch callable it returns.
+The factory receives a private copy of the configuration used for the fingerprint,
+with object keys sorted at every level. An omitted or `null` configuration becomes `{}`.
+When passing a Python dictionary to `load_controllers`, use string keys in every
+batch configuration object, including objects nested in arrays.
 
 The repository ships a tiny installable decoder package for the examples:
 

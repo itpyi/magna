@@ -55,22 +55,61 @@ def _read_json(value):
     return deepcopy(dict(value or {}))
 
 
+def _check_batch_config_keys(name, config):
+    # Numeric keys can sort differently after a JSON round trip. Visit each
+    # container once and let the JSON encoder report circular references.
+    pending = [config]
+    seen = set()
+    while pending:
+        value = pending.pop()
+        if not isinstance(value, (dict, list, tuple)) or id(value) in seen:
+            continue
+        seen.add(id(value))
+        if isinstance(value, dict):
+            if not all(isinstance(key, str) for key in value):
+                raise ValueError(f"controller binding {name!r} requires string keys in batch configuration objects")
+            pending.extend(value.values())
+        else:
+            pending.extend(value)
+
+
 def load_controllers(path):
     """Load explicitly authorized installed Python bindings, never circuit code."""
-    from .circuit_file import ControllerRegistry
+    from .circuit_file import ControllerRegistry, _controller_config_json, _require_batch_numpy
     data = _read_json(path)
     if data.get('schema_version', 1) != 1:
         raise ValueError('unsupported controller schema_version')
     registry = ControllerRegistry()
     for name, spec in data.get('bindings', {}).items():
-        module, sep, function = spec['import'].partition(':')
+        factory = 'batch_factory' in spec
+        if factory and 'import' in spec:
+            raise ValueError('choose one of import and batch_factory')
+        target = spec['batch_factory' if factory else 'import']
+        if not isinstance(target, str):
+            raise ValueError(f"controller binding {name!r} requires a string target of the form package.module:function")
+        module, sep, function = target.partition(':')
         if not sep or not module or not function or '.' in function:
             raise ValueError('controller import must be package.module:function')
+        if factory:
+            _require_batch_numpy(name)
         try:
             callback = getattr(importlib.import_module(module), function)
         except (ImportError, AttributeError) as exc:
-            raise ValueError(f'controller binding {name!r} cannot import {spec["import"]!r}: {exc}') from exc
-        registry.register(name, callback, version=spec['version'], config=spec.get('config', {}))
+            raise ValueError(f'controller binding {name!r} cannot import {target!r}: {exc}') from exc
+        config = spec.get('config', {})
+        if factory:
+            # The JSON parser already guarantees string keys in files.
+            if not isinstance(path, (str, Path)):
+                _check_batch_config_keys(name, config)
+            # Give the factory its own copy of the binding's canonical JSON value.
+            prepared_config = json.loads(_controller_config_json(config))
+            try:
+                batch = callback(prepared_config)
+            except ImportError as exc:
+                raise ValueError(f'controller binding {name!r} cannot prepare {target!r}: {exc}') from exc
+            registry.register(name, batch=batch, version=spec['version'], config=config)
+        else:
+            registry.register(name, callback, version=spec['version'], config=config)
     return registry
 
 

@@ -300,10 +300,16 @@ A failed pilot reports `status: "failed"`; an inconclusive one `status: "inconcl
 ## Seeds and reproducibility
 
 For deterministic decoders, use the same package version, API, configuration and seed
-to reproduce faults, sampled histories and decoder calls for the same completed draws.
-Changing the internal batch size or progress interval leaves the sequence within CPU `run` unchanged.
+to reproduce faults, sampled histories and decoder decisions for the same completed draws.
+Changing the internal batch size or progress interval can regroup callback rows
+while preserving each draw's results in a completed CPU `run`.
 
-A stopped draw leaves unused random numbers for the next draw.
+Eligible [batch decoder](controllers.md#batch-decoders) runs use the first 64 bits
+from Python's seeded random generator as the key for a Philox stream indexed by draw.
+Skipping a proposal leaves later draws in their own streams.
+Switching between scalar and batch bindings can therefore change a fixed-seed estimate.
+
+On the scalar path, a stopped draw leaves unused random numbers for the next draw.
 An individual `CompiledCircuit.sample` call follows the full history, so its next draw can start at a different point.
 Versions can also consume randomness differently.
 Compare acceptance and joint error across versions or APIs using their estimates and standard errors.

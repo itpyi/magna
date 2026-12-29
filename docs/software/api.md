@@ -61,8 +61,9 @@ is running raises `RuntimeError`. To sample in parallel, compile one circuit per
 Invalid syntax raises `CircuitSyntaxError` with a `SourceLocation`.
 
 `ControllerRegistry().register(name, callback, *, version, config=None)` binds a Python function
-(`version` is required and keyword-only);
-see [classical feedback](controllers.md#register-a-function-in-python).
+that receives one draw and its configuration.
+Use `register(name, batch=callable, version=..., config=None)` for a [batch decoder](controllers.md#batch-decoders).
+Both forms require a keyword-only version.
 
 ### Errors
 

@@ -392,7 +392,7 @@ struct CudaHistoryReplay {
         frame.z.w.assign(raw.begin() + experiment.words, raw.end());
         frame.x.trim(); frame.z.trim();
         sector = plan.sector_base;
-        CudaPhilox rng(shot, cuda_history_seed(seed, 1));
+        Philox rng(shot, cuda_history_seed(seed, 1));
         for(const auto& column : plan.sector_columns) if(rng() & 1) sector ^= column;
         proposal_rank = plan.sector_rank;
         packed.w.resize(2 * experiment.words + plan.auxiliary_words);
@@ -423,7 +423,7 @@ struct CudaHistoryReplay {
                 if(supplied->at(site.input_for_pending[j]) ^ cuda_affine_value(value, packed)) word.set(j);
             }
         } else if(!site.pending.empty()) {
-            CudaPhilox rng(shot, cuda_history_seed(seed, index + 2));
+            Philox rng(shot, cuda_history_seed(seed, index + 2));
             const auto& request = run.observation.requests.at(index);
             if(request.affine) word = affine_word(request, session->committed.actual_closed);
             else {
