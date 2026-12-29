@@ -365,8 +365,13 @@ class NoiseWeightCache {
     std::shared_ptr<const FileNoisePlan> owner;
     BoundedCache<NoiseWeightEntry> entries;
     size_t capacity = 0, miss_budget = 0, miss_balance = 0;
+    bool stopped() const { return miss_budget && miss_balance == miss_budget; }
 
 public:
+    // The cutoff already discarded the entries. Keep a warm cache and its balance intact.
+    void retry_after_diagnostics() {
+        if(stopped()) miss_balance = 0;
+    }
     template<class Draw>
     void complete(const std::shared_ptr<const FileNoisePlan>& plan, const NoiseCounts& key, Draw& out,
             const NoiseWeightOptions& options = {}) {
@@ -378,7 +383,7 @@ public:
             miss_budget = options.miss_budget;
             miss_balance = 0;
         }
-        if(!plan->weight_cache_entries || !capacity || (miss_budget && miss_balance == miss_budget))
+        if(!plan->weight_cache_entries || !capacity || stopped())
             return key.complete(*plan, out);
         if(auto* hit = entries.find([&](const NoiseWeightEntry& e) {
                return e.key.present == key.present && e.key.counts == key.counts;

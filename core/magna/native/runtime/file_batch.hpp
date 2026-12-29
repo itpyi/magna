@@ -116,6 +116,9 @@ struct FileBatch {
     }
 
     size_t advance(CompiledExperiment& run, const ExecutionHooks& hooks, bool diagnostics, size_t remaining) {
+        // Only the first advance after diagnostics has all previous draws in
+        // the weight summary. Rejected draws now skip the weight lookup.
+        if(!diagnostics && weights.count && count() == weights.count) noise_weights.retry_after_diagnostics();
         if(!hooks.batch || !run.proposal || !run.source.guarded_ids.empty() ||
                 !run.task.boundaries.sample_records.empty()) {
             sample(run, hooks, diagnostics);

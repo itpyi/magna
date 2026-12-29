@@ -56,7 +56,10 @@ The default cap is 32 entries. For large products, preparation raises it to 128 
 fit even at the estimated maximum size. The larger integer in the fraction must be estimated at 32 or more 64-bit words.
 A separate 256 KiB limit on stored entries, excluding container and allocator overhead, applies even with an explicit cap.
 Every miss adds one to the balance. A hit subtracts the number of 64-bit words in the larger of the numerator
-and denominator, down to zero. At a positive miss budget, reaching the limit clears the cache for the rest of the run.
+and denominator, down to zero. Reaching a positive miss budget clears the cache and stops reuse.
+If this happens during weight diagnostics, the first draw after the window starts one more attempt
+with an empty cache and a fresh budget. Skipping rejected draws can make the remaining weights repeat more often.
+An active cache keeps its entries and balance across the boundary. Progress reports never restart reuse.
 
 To try a cap of 64 without shutting off reuse after misses, pass this mapping as `options` in Python
 or save it as the JSON file for `--options`.

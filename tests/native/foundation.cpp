@@ -15,6 +15,7 @@
 #include "runtime/causal.hpp"
 #include "compile/file_program.hpp"
 #include "runtime/file_execution.hpp"
+#include "runtime/file_batch.hpp"
 #include "runtime/history_efficiency.hpp"
 #include "runtime/file_enumeration.hpp"
 #include "compile/instrument.hpp"
@@ -1493,6 +1494,22 @@ int main() {
         }
     }
     {
+        // A hit on a two-word fraction pays for both preceding misses.
+        auto sites = parse_circuit("X_ERROR(1/65537) 0 1 2 3 4\nZ_ERROR(1/7) 5 6\n", "hit credit", {}, 100);
+        auto plan = std::make_shared<const FileNoisePlan>(prepare_file_noise(sites, Rational(Integer(2))));
+        NoiseWeightCache cache;
+        for(size_t i : {0, 1, 0, 2, 3}) {
+            NoiseCounts key{plan->absent_counts[1], {i / 2, i % 2}};
+            FileNoiseDraw draw;
+            cache.complete(plan, key, draw, {4, 3});
+            if(i == 0) {
+                size_t limbs = std::max(draw.weight.n.d.size(), draw.weight.d.d.size());
+                require(limbs == 3 || limbs == 4, "hit saves two 64-bit words");
+            }
+            require(draw.scientific_weight.has_value(), "multiword hit restores the full miss budget");
+        }
+    }
+    {
         // Two tables give 64 valid keys with small products. An occasional
         // repeat must not keep an otherwise cold cache active indefinitely.
         auto sites = parse_circuit("X_ERROR(1/4) 0 1 2 3 4 5 6\nZ_ERROR(1/3) 7 8 9 10 11 12 13\n",
@@ -1529,6 +1546,36 @@ int main() {
         }
         for(size_t i = 0; i < 64; ++i)
             require(prepared(i, {1, 0}), "zero miss budget keeps the cache active");
+
+        // Replay one draw across advances and interleave distinct misses.
+        RuntimeLimits limits;
+        limits.noise_weights = {4, 2};
+        CompiledExperiment run(FileSource(sites, {0}, {}, {}), {}, plan, limits, {});
+        run.prepare();
+        ExecutionHooks replay;
+        replay.seed = []() { return uint64_t(0); };
+        auto probe = [&](FileBatch& batch, size_t offset) {
+            auto key = sample_categories(*plan, replay.seed(), true, [](size_t, int64_t) {});
+            key.present[0] = (key.present[0] + offset) % 8;
+            FileNoiseDraw draw;
+            batch.noise_weights.complete(plan, key, draw, limits.noise_weights);
+            return draw.scientific_weight.has_value();
+        };
+        FileBatch cold;
+        cold.advance(run, replay, true, 1);
+        require(!probe(cold, 1), "diagnostic misses stop reuse");
+        cold.advance(run, replay, true, 1);
+        require(!probe(cold, 0), "progress inside diagnostics does not retry");
+        cold.advance(run, replay, false, 1);
+        require(probe(cold, 0), "retry after diagnostics");
+        require(probe(cold, 1) && !probe(cold, 2), "persistent misses stop the retry");
+        cold.advance(run, replay, false, 1);
+        require(!probe(cold, 0), "no second retry after diagnostics");
+
+        FileBatch warm;
+        warm.advance(run, replay, true, 1);
+        warm.advance(run, replay, false, 1);
+        require(probe(warm, 1), "a warm entry survives the diagnostic boundary");
     }
     {
         // Larger products justify a longer search only if enough entries fit.
