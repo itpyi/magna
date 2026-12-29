@@ -38,6 +38,30 @@ class CompiledRunTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'already fixes its task, sampling; pass them to compile_circuit'):
             run(compiled, task={}, sampling={'method': 'physical'})
 
+    def test_noise_weight_cache_options_preserve_seeded_results(self):
+        circuit = parse_circuit('X_ERROR(1/11) 0 1\nZ_ERROR(1/7) 2\nM 0 1\nDETECTOR rec[-1]\n'
+                                'POSTSELECT det[0]\nOBSERVABLE_INCLUDE(0) rec[-2]')
+        kwargs = dict(task={'error_observables': [0]}, sampling={'method': 'importance', 'proposal_scale': '2'})
+        entries, budget = 'max_noise_weight_cache_entries', 'noise_weight_cache_miss_budget'
+        args = dict(shots=257, seed=93, weight_diagnostics_shots=71)
+        reference = run(circuit, **kwargs, **args)
+        self.assertEqual(reference['status'], 'complete')
+        for options in ({entries: 0}, {budget: 0}, {entries: 1, budget: 3}, {entries: 128, budget: 0}):
+            with self.subTest(options=options):
+                plan = compile_circuit(circuit, options=options, **kwargs)
+                with redirect_stderr(StringIO()), redirect_stdout(StringIO()):
+                    result = run(plan, progress_every=17, **args)
+                self.assertEqual(result['status'], 'complete')
+                for field in ('estimates', 'standard_errors', 'weights', 'efficiency'):
+                    self.assertEqual(result[field], reference[field])
+                self.assertEqual(result['resources']['queries'], reference['resources']['queries'])
+                self.assertNotEqual(result['fingerprints']['options'], reference['fingerprints']['options'])
+                self.assertEqual(result['fingerprints'], run(circuit, options=options, **kwargs, **args)['fingerprints'])
+        for key in (entries, budget):
+            for invalid in (-1, 0.5, True, None, sys.maxsize + 1):
+                with self.subTest(key=key, value=invalid), self.assertRaisesRegex(ValueError, key):
+                    compile_circuit(circuit, options={key: invalid}, **kwargs)
+
     def test_budgets_count_from_the_start_of_each_run(self):
         from time import sleep
         from magna import ControllerRegistry
@@ -84,6 +108,23 @@ class CommandLineTests(unittest.TestCase):
             try: code = main([str(a) for a in args])
             except SystemExit as exc: code = exc.code
         return code, out.getvalue(), err.getvalue()
+
+    def test_noise_weight_options_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)/'options.json'
+            circuit = Path(directory)/'mixed.magna'
+            circuit.write_text('X_ERROR(1/1000) 0\nZ_ERROR(1/2000) 0\n')
+            args = ('run', circuit, '--task', FIXTURES/'task.json', '--sampling', FIXTURES/'sampling.json',
+                    '--shots', 64, '--seed', 7, '--options', path, '--json')
+            path.write_text(json.dumps({'max_noise_weight_cache_entries': 2, 'noise_weight_cache_miss_budget': 0}))
+            code, out, err = self.cli(*args)
+            self.assertEqual(code, 0, err)
+            self.assertEqual(json.loads(out)['completed'], 64)
+            path.write_text(json.dumps({'noise_weight_cache_miss_budget': -1}))
+            code, out, _ = self.cli(*args)
+            self.assertEqual(code, 2)
+            self.assertEqual(json.loads(out)['status'], 'invalid')
+            self.assertIn('noise_weight_cache_miss_budget', out)
 
     def test_summary_by_default_and_full_json_on_request(self):
         args = ('run', FIXTURES/'physical.magna', '--task', FIXTURES/'task.json', '--shots', 200, '--seed', 7)

@@ -15,6 +15,7 @@
 #include "runtime/causal.hpp"
 #include "compile/file_program.hpp"
 #include "runtime/file_execution.hpp"
+#include "runtime/file_batch.hpp"
 #include "runtime/history_efficiency.hpp"
 #include "runtime/file_enumeration.hpp"
 #include "compile/instrument.hpp"
@@ -1355,6 +1356,8 @@ int main() {
                 return std::vector<int>{int(std::count(bits.begin(), bits.end(), 1) % 2)};
             };
             Bits symbols;
+            NoiseWeightCache weights;
+            size_t rejected = 0, accepted = 0;
             auto* compiled = run.symbol_plan.get();
             for(uint64_t seed = 0; seed < 256; seed++) {
                 uint64_t next = seed;
@@ -1366,13 +1369,27 @@ int main() {
                 auto end = next;
                 inputs.clear();
                 next = seed;
-                auto projected = run.sample_batch(replay_hooks, true, symbols);
+                auto projected = run.sample_batch(replay_hooks, true, symbols, weights);
                 require(run.symbol_plan.get() == compiled, "symbol plan reused across draws");
                 require(run.symbol_plan && end == next && reports == inputs, "projected causal replay");
                 require(reference.noise.weight.n == projected.noise.weight.n &&
                                 reference.noise.weight.d == projected.noise.weight.d &&
                                 reference.proposal_denominator == projected.proposal_denominator,
                         "per-draw physical and proposal weights");
+                if(!feedback) {
+                    next = seed;
+                    auto deferred = run.sample_batch(replay_hooks, false, symbols, weights);
+                    if(deferred.masses.acceptance.zero()) {
+                        ++rejected;
+                        require(!deferred.noise.scientific_weight && deferred.noise.weight.n == deferred.noise.weight.d,
+                                "a rejected row skips even a warm weight lookup");
+                    } else {
+                        ++accepted;
+                        require(deferred.noise.weight.n == reference.noise.weight.n &&
+                                        deferred.noise.weight.d == reference.noise.weight.d,
+                                "nonzero rows complete the deferred likelihood");
+                    }
+                }
                 auto a = reference.masses.exact_row(), b = projected.masses.exact_row();
                 a.push_back(reference.masses.target_success);
                 b.push_back(projected.masses.target_success);
@@ -1381,6 +1398,7 @@ int main() {
                     require(a[j] && b[j] && a[j]->c == b[j]->c && a[j]->power == b[j]->power,
                             "projected draw agrees with the exact physical query");
             }
+            if(!feedback) require(rejected && accepted, "exercise both deferred likelihood paths");
             require(choices.size() == law->actions.size(), "replay reaches every categorical alternative");
             // The first example has four single actions and a two-qubit
             // channel. The second mixes explicit and template categories.
@@ -1454,6 +1472,123 @@ int main() {
             } catch(const std::invalid_argument&) { rejected = true; }
             require(rejected, "scaled total must retain the physical no-error outcome");
         }
+    }
+    {
+        // Two repeated sites use a count table. The other site contributes
+        // separate powers. The same vectors must be reinterpreted after a plan change.
+        auto sites = parse_circuit("X_ERROR(1/11) 0 1\nZ_ERROR(1/7) 2\n", "weights", {}, 100);
+        NoiseWeightCache cache;
+        for(int scale : {2, 3}) {
+            auto plan = std::make_shared<const FileNoisePlan>(prepare_file_noise(sites, Rational(Integer(scale))));
+            require(plan->count_weights.size() == 1 && plan->count_scientific.empty(), "mixed weight setup");
+            for(uint64_t seed = 0; seed < 128; seed++) {
+                auto key = sample_categories(*plan, seed, true, [](size_t, int64_t) {});
+                FileNoiseDraw direct, reused;
+                key.complete(*plan, direct);
+                cache.complete(plan, key, reused);
+                require(reused.weight.n == direct.weight.n && reused.weight.d == direct.weight.d,
+                        "reuse preserves both exact factors");
+                require(reused.scientific_weight == scaled_real_ratio(file_integer_scalar(direct.weight.n),
+                                file_integer_scalar(direct.weight.d)), "round the complete noise weight once");
+            }
+        }
+    }
+    {
+        // A hit on a two-word fraction pays for both preceding misses.
+        auto sites = parse_circuit("X_ERROR(1/65537) 0 1 2 3 4\nZ_ERROR(1/7) 5 6\n", "hit credit", {}, 100);
+        auto plan = std::make_shared<const FileNoisePlan>(prepare_file_noise(sites, Rational(Integer(2))));
+        NoiseWeightCache cache;
+        for(size_t i : {0, 1, 0, 2, 3}) {
+            NoiseCounts key{plan->absent_counts[1], {i / 2, i % 2}};
+            FileNoiseDraw draw;
+            cache.complete(plan, key, draw, {4, 3});
+            if(i == 0) {
+                size_t limbs = std::max(draw.weight.n.d.size(), draw.weight.d.d.size());
+                require(limbs == 3 || limbs == 4, "hit saves two 64-bit words");
+            }
+            require(draw.scientific_weight.has_value(), "multiword hit restores the full miss budget");
+        }
+    }
+    {
+        // Two tables give 64 valid keys with small products. An occasional
+        // repeat must not keep an otherwise cold cache active indefinitely.
+        auto sites = parse_circuit("X_ERROR(1/4) 0 1 2 3 4 5 6\nZ_ERROR(1/3) 7 8 9 10 11 12 13\n",
+                "low reuse", {}, 100);
+        auto plan = std::make_shared<const FileNoisePlan>(prepare_file_noise(sites, Rational(Integer(2))));
+        require(plan->count_weights.size() == 2, "two independent count tables");
+        NoiseWeightCache cache;
+        auto request = [&](size_t index) {
+            NoiseCounts key{plan->absent_counts[1], {index / 8, index % 8}};
+            FileNoiseDraw direct, reused;
+            key.complete(*plan, direct);
+            cache.complete(plan, key, reused);
+            require(reused.weight.n == direct.weight.n && reused.weight.d == direct.weight.d,
+                    "direct and cached likelihoods agree across the cutoff");
+            return reused.scientific_weight.has_value();
+        };
+        for(size_t i = 0; i < 32; ++i) {
+            require(request(i), "cache active before cutoff");
+            if(i == 15) require(request(i), "a repeat offsets one miss");
+        }
+        require(!request(32) && !request(31), "rare repeats still fall back to direct products");
+        require(plan->weight_cache_entries == 32, "small products use a short lookup");
+        auto prepared = [&](size_t index, const NoiseWeightOptions& options) {
+            NoiseCounts key{plan->absent_counts[1], {index / 8, index % 8}};
+            FileNoiseDraw result;
+            cache.complete(plan, key, result, options);
+            return result.scientific_weight.has_value();
+        };
+        require(!prepared(0, {0, 0}), "zero entries take precedence over an unlimited miss budget");
+        for(size_t cap : {1, 2}) {
+            NoiseWeightOptions options{cap, 3};
+            require(prepared(0, options) && prepared(1, options), "fill two different keys");
+            require(prepared(0, options) == (cap == 2), "only the smaller cache evicts and reaches the cutoff");
+        }
+        for(size_t i = 0; i < 64; ++i)
+            require(prepared(i, {1, 0}), "zero miss budget keeps the cache active");
+
+        // Replay one draw across advances and interleave distinct misses.
+        RuntimeLimits limits;
+        limits.noise_weights = {4, 2};
+        CompiledExperiment run(FileSource(sites, {0}, {}, {}), {}, plan, limits, {});
+        run.prepare();
+        ExecutionHooks replay;
+        replay.seed = []() { return uint64_t(0); };
+        auto probe = [&](FileBatch& batch, size_t offset) {
+            auto key = sample_categories(*plan, replay.seed(), true, [](size_t, int64_t) {});
+            key.present[0] = (key.present[0] + offset) % 8;
+            FileNoiseDraw draw;
+            batch.noise_weights.complete(plan, key, draw, limits.noise_weights);
+            return draw.scientific_weight.has_value();
+        };
+        FileBatch cold;
+        cold.advance(run, replay, true, 1);
+        require(!probe(cold, 1), "diagnostic misses stop reuse");
+        cold.advance(run, replay, true, 1);
+        require(!probe(cold, 0), "progress inside diagnostics does not retry");
+        cold.advance(run, replay, false, 1);
+        require(probe(cold, 0), "retry after diagnostics");
+        require(probe(cold, 1) && !probe(cold, 2), "persistent misses stop the retry");
+        cold.advance(run, replay, false, 1);
+        require(!probe(cold, 0), "no second retry after diagnostics");
+
+        FileBatch warm;
+        warm.advance(run, replay, true, 1);
+        warm.advance(run, replay, false, 1);
+        require(probe(warm, 1), "a warm entry survives the diagnostic boundary");
+    }
+    {
+        // Larger products justify a longer search only if enough entries fit.
+        auto plan = [](size_t n) {
+            std::string text = "REPEAT " + std::to_string(n) + " {\nX_ERROR(1/65537) 0\n}\nZ_ERROR(1/7) 1\n";
+            return prepare_file_noise(parse_circuit(text, "sizing", {}, 4096), Rational(Integer(2)));
+        };
+        require(plan(200).weight_cache_entries == 128, "large mixed product with room to grow");
+        require(plan(1600).weight_cache_entries == 32, "large entries limit the benefit of a longer search");
+        auto sites = parse_circuit("X_ERROR(1/7) 0 1\n", "complete", {}, 100);
+        require(!prepare_file_noise(sites).weight_cache_entries &&
+                        !prepare_file_noise(sites, Rational(Integer(2))).weight_cache_entries,
+                "physical sampling and complete tables bypass product caching");
     }
     {
         struct Channel {

@@ -25,7 +25,8 @@ SCHEMA_VERSION = 2
 PACKAGE_VERSION = '0.2.0'
 NATIVE_LIMITS = {'max_path_bits', 'max_doubled_path_bits', 'max_quotient_rank',
                  'max_terms', 'max_table_bytes'}
-RUN_LIMITS = {'max_plans', 'max_seconds', 'max_queries'}
+WEIGHT_CACHE_LIMITS = {'max_noise_weight_cache_entries', 'noise_weight_cache_miss_budget'}
+RUN_LIMITS = {'max_plans', 'max_seconds', 'max_queries'} | WEIGHT_CACHE_LIMITS
 HISTORY_SAMPLERS = ('affine_support', 'exact_marginal')
 TASK_FIELDS = {'schema_version', 'outputs', 'observables', 'error_observables', 'sample_records',
                'ideal_state', 'recovery'}
@@ -228,6 +229,8 @@ def _options(supplied):
         elif type(value) is not int or value < (1 if key in ('max_plans','max_queries') else 0):
             minimum = 'positive' if key in ('max_plans', 'max_queries') else 'nonnegative'
             raise ValueError(f'{key} must be a {minimum} integer, not {value!r}')
+        elif key in WEIGHT_CACHE_LIMITS and value > sys.maxsize:
+            raise ValueError(f'{key} exceeds the native index range')
     return options
 
 
