@@ -1,5 +1,6 @@
 // Python-independent native implementation.
 #pragma once
+#include "../foundation/bounded_cache.hpp"
 #include "../foundation/rational_random.hpp"
 #include "../foundation/numeric.hpp"
 #include <map>
@@ -16,6 +17,12 @@ struct FileFraction {
 };
 inline FileFraction file_fraction_subtract(const FileFraction& a, const FileFraction& b) {
     return {a.n * b.d - b.n * a.d, a.d * b.d};
+}
+
+// Only round a complete nonnegative likelihood, never its individual factors.
+inline std::pair<double, int64_t> noise_weight_ratio(const FileFraction& weight) {
+    if(weight.n.zero()) return {0, 0};
+    return numeric_detail::integer_ratio(weight.n, weight.d);
 }
 
 struct FileNoiseCategory {
@@ -254,8 +261,7 @@ struct FileNoisePlan {
             if(count_groups[j] < 0 && factor_groups[j] != std::array<int64_t, 2>{-1, -1}) complete = false;
         if(complete)
             for(const auto& f : count_weights.front())
-                count_scientific.push_back(
-                        f.n.zero() ? std::pair<double, int64_t>{0, 0} : numeric_detail::integer_ratio(f.n, f.d));
+                count_scientific.push_back(noise_weight_ratio(f));
         for(size_t skip = 0; skip < 2; skip++) {
             absent_counts[skip].assign(factor_powers.size(), 0);
             for(size_t j = 0; j < factor_groups.size(); j++) {
@@ -304,6 +310,60 @@ struct NoiseCounts {
         else if(!plan.count_scientific.empty()) out.scientific_weight = plan.count_scientific[present[0]];
     }
 };
+
+// A batch may span several advances. Only the noise plan and both sets of
+// counts determine a likelihood, even for faults with no observable effect.
+class NoiseWeightCache {
+    struct Entry {
+        NoiseCounts key;
+        FileFraction weight;
+        std::pair<double, int64_t> scientific;
+    };
+    std::shared_ptr<const FileNoisePlan> owner;
+    BoundedCache<Entry> entries;
+    static constexpr size_t capacity = 32;
+    static constexpr size_t budget = 256 * 1024;
+    size_t miss_balance = 0;
+
+public:
+    template<class Draw>
+    void complete(const std::shared_ptr<const FileNoisePlan>& plan, const NoiseCounts& key, Draw& out) {
+        if(owner != plan) {
+            entries.clear();
+            owner = plan;
+            miss_balance = 0;
+        }
+        // Skip trivial products and plans with a complete prepared table.
+        if(plan->factor_powers.empty() || !plan->count_scientific.empty() || plan->tilted == 1 ||
+                miss_balance == capacity)
+            return key.complete(*plan, out);
+        if(auto* hit = entries.find([&](const Entry& e) {
+               return e.key.present == key.present && e.key.counts == key.counts;
+           })) {
+            // One occasional hit on a small fraction cannot pay for many misses.
+            // Credit one lookup per 64-bit word in the larger operand saved.
+            const auto& w = hit->weight;
+            size_t words = (std::max(w.n.d.size(), w.d.d.size()) + 1) / 2;
+            miss_balance -= std::min(miss_balance, words);
+            out.weight = w;
+            out.scientific_weight = hit->scientific;
+            return;
+        }
+        key.complete(*plan, out);
+        if(++miss_balance == capacity) {
+            entries.clear();
+            return;
+        }
+        const auto& w = out.weight;
+        const size_t bytes = sizeof(Entry) + (key.counts.size() + key.present.size()) * sizeof(size_t) +
+                (w.n.d.size() + w.d.d.size()) * sizeof(uint32_t);
+        if(bytes > budget) return;
+        // Non-unit responses still need the exact fraction.
+        out.scientific_weight = noise_weight_ratio(w);
+        entries.insert({key, w, *out.scientific_weight}, capacity, bytes, budget);
+    }
+};
+
 // The receiver can consume the selected category immediately. Likelihood
 // counts always follow the physical site, including an invisible action.
 template<class Receive>

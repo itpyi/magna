@@ -1052,7 +1052,8 @@ public:
     }
     // Aggregate-only draw. The likelihood of a zero row and the unselected
     // mass under an affine proposal are never exposed to single-draw callers.
-    void start_batch_draw(CausalSample& draw_state, Bits& symbols, NoiseCounts& counts, bool pending) {
+    void start_batch_draw(CausalSample& draw_state, Bits& symbols, NoiseCounts& counts, bool pending,
+            NoiseWeightCache& weights) {
         const auto& hooks = draw_state.hooks;
         if(!selection_checks.rows.empty()) draw_state.checks = &selection_checks;
         if(symbol_plan) {
@@ -1063,18 +1064,18 @@ public:
                 counts = sample_categories(noise, hooks.seed(), true, [&](size_t site, int64_t choice) {
                     map.fault(symbols, site, size_t(choice));
                 });
-                if(!pending) counts.complete(noise, draw_state.result.noise);
             }
-        } else draw_state.result.noise = draw(hooks, pending ? &counts : nullptr);
+        } else draw_state.result.noise = draw(hooks, &counts);
+        if(!pending && !noise.categories.empty()) weights.complete(noise_owner, counts, draw_state.result.noise);
         draw_state.initialize();
     }
-    HistoryResult sample_batch(const ExecutionHooks& hooks, bool diagnostics, Bits& symbols) {
+    HistoryResult sample_batch(const ExecutionHooks& hooks, bool diagnostics, Bits& symbols, NoiseWeightCache& weights) {
         CausalSample draw_state(*this, hooks, false);
         NoiseCounts counts;
         const bool pending = !diagnostics && !noise.factor_powers.empty();
-        start_batch_draw(draw_state, symbols, counts, pending);
+        start_batch_draw(draw_state, symbols, counts, pending, weights);
         auto result = draw_state.finish(diagnostics, pending);
-        if(pending && !result.masses.acceptance.zero()) counts.complete(noise, result.noise);
+        if(pending && !result.masses.acceptance.zero()) weights.complete(noise_owner, counts, result.noise);
         return result;
     }
 };

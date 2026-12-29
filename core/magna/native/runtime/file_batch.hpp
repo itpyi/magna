@@ -9,6 +9,7 @@ namespace magic_native {
 struct FileBatch {
     ScientificAccumulator values;
     WeightAccumulator weights;
+    NoiseWeightCache noise_weights;
     HistoryEfficiency efficiency;
     std::vector<std::vector<int>> records;
     // Storage reused by sample(); it carries nothing from one draw to the next.
@@ -46,7 +47,7 @@ struct FileBatch {
         for(size_t j = 0; j < n; ++j) {
             auto& lane = lanes.emplace_back(run, count() + j, *key);
             auto& draw = lane.draw;
-            run.start_batch_draw(draw, lane.symbols, lane.counts, pending);
+            run.start_batch_draw(draw, lane.symbols, lane.counts, pending, noise_weights);
             lane.active = !draw.stop_before(0, diagnostics);
             if(!lane.active) continue;
             draw.prepare_sector_draw();
@@ -108,7 +109,8 @@ struct FileBatch {
         // succeed. Terminal evaluation and accumulation keep draw order.
         for(auto& lane : lanes) {
             auto result = lane.draw.finish_observed(lane.active, diagnostics, pending);
-            if(pending && !result.masses.acceptance.zero()) lane.counts.complete(run.noise, result.noise);
+            if(pending && !result.masses.acceptance.zero())
+                noise_weights.complete(run.noise_owner, lane.counts, result.noise);
             add(result, diagnostics);
         }
     }
@@ -126,7 +128,7 @@ struct FileBatch {
         return n;
     }
     void sample(CompiledExperiment& run, const ExecutionHooks& hooks, bool diagnostics) {
-        add(run.sample_batch(hooks, diagnostics, symbols), diagnostics);
+        add(run.sample_batch(hooks, diagnostics, symbols, noise_weights), diagnostics);
     }
     void add(const HistoryResult& result, bool diagnostics) {
         HistoryContribution computed;

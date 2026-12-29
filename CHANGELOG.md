@@ -19,6 +19,7 @@ Notable changes to magna, newest first.
 
 ### Changed
 
+- CPU importance sampling is faster when draws often repeat the same fault counts across noise rates.
 - On the CPU, `run` can sample noisy circuits faster and complete more draws under `max_queries`.
   When a draw cannot pass postselection, `run` can skip network evaluations
   and remaining decoder calls, including those in terminal recovery.
