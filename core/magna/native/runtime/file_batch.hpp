@@ -110,7 +110,7 @@ struct FileBatch {
         for(auto& lane : lanes) {
             auto result = lane.draw.finish_observed(lane.active, diagnostics, pending);
             if(pending && !result.masses.acceptance.zero())
-                noise_weights.complete(run.noise_owner, lane.counts, result.noise);
+                noise_weights.complete(run.noise_owner, lane.counts, result.noise, run.limits.noise_weights);
             add(result, diagnostics);
         }
     }

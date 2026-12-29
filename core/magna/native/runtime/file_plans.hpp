@@ -19,6 +19,7 @@ struct RuntimeLimits : BoundaryLimits {
     bool capped_affine = true;
     std::optional<size_t> queries;
     std::optional<double> seconds;
+    NoiseWeightOptions noise_weights;
 };
 struct RunContext {
     std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();

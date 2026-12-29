@@ -169,6 +169,9 @@ struct FileNoisePlan {
     std::vector<int64_t> count_groups;
     std::vector<std::vector<FileFraction>> count_weights;
     std::vector<std::pair<double, int64_t>> count_scientific;
+    // Zero denotes a plan that already has a cheap complete likelihood.
+    size_t weight_cache_entries = 0;
+    void prepare_weight_cache();
     void prepare_weights() {
         occurrences.clear();
         std::map<std::pair<uint64_t, bool>, size_t> occurrence_groups;
@@ -262,6 +265,7 @@ struct FileNoisePlan {
         if(complete)
             for(const auto& f : count_weights.front())
                 count_scientific.push_back(noise_weight_ratio(f));
+        prepare_weight_cache();
         for(size_t skip = 0; skip < 2; skip++) {
             absent_counts[skip].assign(factor_powers.size(), 0);
             for(size_t j = 0; j < factor_groups.size(); j++) {
@@ -311,33 +315,72 @@ struct NoiseCounts {
     }
 };
 
+struct NoiseWeightOptions {
+    std::optional<size_t> max_entries;
+    size_t miss_budget = 32;
+};
+
+struct NoiseWeightEntry {
+    NoiseCounts key;
+    FileFraction weight;
+    std::pair<double, int64_t> scientific;
+    static constexpr size_t budget = 256 * 1024;
+    static size_t bytes(size_t groups, size_t limbs) {
+        return sizeof(NoiseWeightEntry) + groups * sizeof(size_t) + limbs * sizeof(uint32_t);
+    }
+};
+
+inline void FileNoisePlan::prepare_weight_cache() {
+    weight_cache_entries = 0;
+    if(factor_powers.empty() || !count_scientific.empty() || tilted == 1) return;
+
+    // Bit length minus one estimates log2 of a factor. Weight the two choices
+    // by the compiled proposal, without sampling or consulting the decoder.
+    // The sum of full bit lengths separately bounds the retained product.
+    double typical_n = 0, typical_d = 0;
+    size_t max_n = 0, max_d = 0;
+    for(size_t j = 0; j < factors.size(); ++j) {
+        const auto& coin = categories[j]->occurrence;
+        double q = coin.certain ? 1. : std::ldexp(double(coin.threshold), -64);
+        auto count = [&](const Integer& absent, const Integer& present, double& typical, size_t& bound) {
+            auto a = integer_bits(absent), b = integer_bits(present);
+            typical += (1 - q) * a + q * b - 1;
+            bound += std::max(a, b);
+        };
+        const auto& pair = factors[j];
+        count(pair[0].n, pair[1].n, typical_n, max_n);
+        count(pair[0].d, pair[1].d, typical_d, max_d);
+    }
+    size_t bytes = NoiseWeightEntry::bytes(factor_powers.size() + count_weights.size(),
+            (max_n + 31) / 32 + (max_d + 31) / 32);
+    // A longer linear search pays off for large products if at least 64
+    // entries fit. The larger operand should occupy at least 32 64-bit words.
+    bool large = std::max(typical_n, typical_d) >= 31 * 64;
+    weight_cache_entries = large && bytes <= NoiseWeightEntry::budget / 64 ? 128 : 32;
+}
+
 // A batch may span several advances. Only the noise plan and both sets of
 // counts determine a likelihood, even for faults with no observable effect.
 class NoiseWeightCache {
-    struct Entry {
-        NoiseCounts key;
-        FileFraction weight;
-        std::pair<double, int64_t> scientific;
-    };
     std::shared_ptr<const FileNoisePlan> owner;
-    BoundedCache<Entry> entries;
-    static constexpr size_t capacity = 32;
-    static constexpr size_t budget = 256 * 1024;
-    size_t miss_balance = 0;
+    BoundedCache<NoiseWeightEntry> entries;
+    size_t capacity = 0, miss_budget = 0, miss_balance = 0;
 
 public:
     template<class Draw>
-    void complete(const std::shared_ptr<const FileNoisePlan>& plan, const NoiseCounts& key, Draw& out) {
-        if(owner != plan) {
+    void complete(const std::shared_ptr<const FileNoisePlan>& plan, const NoiseCounts& key, Draw& out,
+            const NoiseWeightOptions& options = {}) {
+        size_t limit = options.max_entries.value_or(plan->weight_cache_entries);
+        if(owner != plan || capacity != limit || miss_budget != options.miss_budget) {
             entries.clear();
             owner = plan;
+            capacity = limit;
+            miss_budget = options.miss_budget;
             miss_balance = 0;
         }
-        // Skip trivial products and plans with a complete prepared table.
-        if(plan->factor_powers.empty() || !plan->count_scientific.empty() || plan->tilted == 1 ||
-                miss_balance == capacity)
+        if(!plan->weight_cache_entries || !capacity || (miss_budget && miss_balance == miss_budget))
             return key.complete(*plan, out);
-        if(auto* hit = entries.find([&](const Entry& e) {
+        if(auto* hit = entries.find([&](const NoiseWeightEntry& e) {
                return e.key.present == key.present && e.key.counts == key.counts;
            })) {
             // One occasional hit on a small fraction cannot pay for many misses.
@@ -350,17 +393,17 @@ public:
             return;
         }
         key.complete(*plan, out);
-        if(++miss_balance == capacity) {
+        if(miss_budget && ++miss_balance == miss_budget) {
             entries.clear();
             return;
         }
         const auto& w = out.weight;
-        const size_t bytes = sizeof(Entry) + (key.counts.size() + key.present.size()) * sizeof(size_t) +
-                (w.n.d.size() + w.d.d.size()) * sizeof(uint32_t);
-        if(bytes > budget) return;
+        const size_t bytes = NoiseWeightEntry::bytes(key.counts.size() + key.present.size(),
+                w.n.d.size() + w.d.d.size());
+        if(bytes > NoiseWeightEntry::budget) return;
         // Non-unit responses still need the exact fraction.
         out.scientific_weight = noise_weight_ratio(w);
-        entries.insert({key, w, *out.scientific_weight}, capacity, bytes, budget);
+        entries.insert({key, w, *out.scientific_weight}, capacity, bytes, NoiseWeightEntry::budget);
     }
 };
 

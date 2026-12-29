@@ -1066,7 +1066,8 @@ public:
                 });
             }
         } else draw_state.result.noise = draw(hooks, &counts);
-        if(!pending && !noise.categories.empty()) weights.complete(noise_owner, counts, draw_state.result.noise);
+        if(!pending && !noise.categories.empty())
+            weights.complete(noise_owner, counts, draw_state.result.noise, limits.noise_weights);
         draw_state.initialize();
     }
     HistoryResult sample_batch(const ExecutionHooks& hooks, bool diagnostics, Bits& symbols, NoiseWeightCache& weights) {
@@ -1075,7 +1076,8 @@ public:
         const bool pending = !diagnostics && !noise.factor_powers.empty();
         start_batch_draw(draw_state, symbols, counts, pending, weights);
         auto result = draw_state.finish(diagnostics, pending);
-        if(pending && !result.masses.acceptance.zero()) weights.complete(noise_owner, counts, result.noise);
+        if(pending && !result.masses.acceptance.zero())
+            weights.complete(noise_owner, counts, result.noise, limits.noise_weights);
         return result;
     }
 };

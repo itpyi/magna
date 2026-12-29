@@ -43,6 +43,10 @@ RuntimeLimits read_runtime_limits(PyObject* raw) {
     if(auto* value = PyDict_GetItemString(raw, "max_doubled_path_bits")) limits.doubled = natural(value);
     if(auto* value = PyDict_GetItemString(raw, "max_plans")) limits.plans = natural(value);
     if(auto* value = PyDict_GetItemString(raw, "max_queries")) limits.queries = natural(value);
+    if(auto* value = PyDict_GetItemString(raw, "max_noise_weight_cache_entries"))
+        limits.noise_weights.max_entries = natural(value);
+    if(auto* value = PyDict_GetItemString(raw, "noise_weight_cache_miss_budget"))
+        limits.noise_weights.miss_budget = natural(value);
     if(auto* value = PyDict_GetItemString(raw, "max_seconds")) {
         limits.seconds = PyFloat_AsDouble(value);
         if(PyErr_Occurred()) throw std::invalid_argument("seconds must be numeric");

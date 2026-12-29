@@ -1514,6 +1514,34 @@ int main() {
             if(i == 15) require(request(i), "a repeat offsets one miss");
         }
         require(!request(32) && !request(31), "rare repeats still fall back to direct products");
+        require(plan->weight_cache_entries == 32, "small products use a short lookup");
+        auto prepared = [&](size_t index, const NoiseWeightOptions& options) {
+            NoiseCounts key{plan->absent_counts[1], {index / 8, index % 8}};
+            FileNoiseDraw result;
+            cache.complete(plan, key, result, options);
+            return result.scientific_weight.has_value();
+        };
+        require(!prepared(0, {0, 0}), "zero entries take precedence over an unlimited miss budget");
+        for(size_t cap : {1, 2}) {
+            NoiseWeightOptions options{cap, 3};
+            require(prepared(0, options) && prepared(1, options), "fill two different keys");
+            require(prepared(0, options) == (cap == 2), "only the smaller cache evicts and reaches the cutoff");
+        }
+        for(size_t i = 0; i < 64; ++i)
+            require(prepared(i, {1, 0}), "zero miss budget keeps the cache active");
+    }
+    {
+        // Larger products justify a longer search only if enough entries fit.
+        auto plan = [](size_t n) {
+            std::string text = "REPEAT " + std::to_string(n) + " {\nX_ERROR(1/65537) 0\n}\nZ_ERROR(1/7) 1\n";
+            return prepare_file_noise(parse_circuit(text, "sizing", {}, 4096), Rational(Integer(2)));
+        };
+        require(plan(200).weight_cache_entries == 128, "large mixed product with room to grow");
+        require(plan(1600).weight_cache_entries == 32, "large entries limit the benefit of a longer search");
+        auto sites = parse_circuit("X_ERROR(1/7) 0 1\n", "complete", {}, 100);
+        require(!prepare_file_noise(sites).weight_cache_entries &&
+                        !prepare_file_noise(sites, Rational(Integer(2))).weight_cache_entries,
+                "physical sampling and complete tables bypass product caching");
     }
     {
         struct Channel {

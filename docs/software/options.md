@@ -22,6 +22,8 @@ Add `"max_seconds": 600`, for example, to bound the wall-clock time of a run.
 | `max_terms` | compilation | Stabilizer terms of one prepared decomposition |
 | `max_table_bytes` | preparation | Memory budget for each decomposition's lookup tables and separately for the CPU fault projection table |
 | `max_plans` | runtime | Number of compiled networks kept for reuse |
+| `max_noise_weight_cache_entries` | CPU `run` | Maximum cached importance weights per run (automatic by default, zero disables reuse) |
+| `noise_weight_cache_miss_budget` | CPU `run` | Weighted miss balance at which reuse stops (default 32, zero keeps trying) |
 | `max_queries` | runtime | Number of network evaluations in a run |
 | `max_seconds` | runtime | Wall-clock time, checked between evaluations |
 | `history_sampler` | runtime | `affine_support` (default) or `exact_marginal`; see [sampling methods](sampling.md#history-samplers) |
@@ -42,6 +44,33 @@ The optional [CPU fault projection table](architecture/compiler.md#projecting-fa
 has its own allowance of `max_table_bytes`.
 If the masks and their indices do not fit, the sampler uses the original Pauli frames and still checks for early rejection.
 The limit does not bound total process memory, temporary workspace or the cache of evaluated draws.
+
+## Reusing CPU importance weights
+
+When the same fault counts recur, `run` can reuse the exact noise weight and its rounded ratio.
+The cache lasts for one CPU run, including across progress reports.
+It leaves the random stream and the [weight diagnostic window](sampling.md#weight-diagnostics) unchanged.
+Outside that window, draws with zero accepted mass skip the lookup.
+
+The default cap is 32 entries. For large products, preparation raises it to 128 if at least 64 entries
+fit even at the estimated maximum size. The larger integer in the fraction must be estimated at 32 or more 64-bit words.
+A separate 256 KiB limit on stored entries, excluding container and allocator overhead, applies even with an explicit cap.
+Every miss adds one to the balance. A hit subtracts the number of 64-bit words in the larger of the numerator
+and denominator, down to zero. At a positive miss budget, reaching the limit clears the cache for the rest of the run.
+
+To try a cap of 64 without shutting off reuse after misses, pass this mapping as `options` in Python
+or save it as the JSON file for `--options`.
+
+```json
+{"max_noise_weight_cache_entries": 64, "noise_weight_cache_miss_budget": 0}
+```
+
+Set `max_noise_weight_cache_entries` to zero to disable this cache regardless of the miss budget.
+Both settings take nonnegative integers in the native index range.
+For a compiled circuit, pass them to `compile_circuit`. Each subsequent `run` starts with an empty cache.
+Explicit settings contribute to the options fingerprint.
+These controls have no effect on physical sampling, single tilted sites, complete precomputed weight tables,
+individual `sample` calls, enumeration or GPU sampling.
 
 ## Reading the resource report
 
