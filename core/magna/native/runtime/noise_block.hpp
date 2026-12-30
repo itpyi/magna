@@ -16,76 +16,81 @@ struct NoiseBlocks {
     std::vector<uint8_t> uniform;
     bool long_scan = false;
 
-    // A 64-site scan gets cheaper for short binary expansions.
-    static bool use_gap(const FileNoisePlan::Occurrences& group) {
-        uint64_t t = group.coin.threshold;
-        bool short_binary = (t << 4) == 0;
-        return !group.coin.certain && t < (short_binary ? uint64_t(1) << 61 : UINT64_MAX / 20 * 3);
-    }
-
     // Estimate random words in units of 2^-64 so fractional costs add
-    // across groups without rounding the sampler decision per group.
+    // across sites without rounding the sampler decision per site.
     using Wide = __uint128_t;
     static constexpr Wide word = Wide(1) << 64;
-    static Wide scan_words(const FileNoisePlan& plan, const FileNoisePlan::Occurrences& group) {
-        uint64_t t = group.coin.threshold;
+    static Wide choice_words(const FileNoiseCategory& category) {
+        if(category.nonzero.size() < 2) return 0;
+        Wide reach = category.occurrence.certain ? word : category.occurrence.threshold;
+        if(category.uniform) return reach;
+        // draw_present tests each choice only if the site fired and
+        // every preceding conditional coin missed.
         Wide cost = 0;
-        if(!group.coin.certain) {
-            // A short tail scans one site at a time. For 64 lanes about one
-            // is unresolved after six planes, fewer for short binary coins.
-            size_t planes = std::min(7, 64 - __builtin_ctzll(t));
-            size_t n = group.sites.size(), tail = n % 64;
-            cost = word * (n / 64 * planes + (tail < 8 ? tail : planes));
-        }
-        for(auto j : group.sites) {
-            const auto& category = *plan.categories[j];
-            if(category.nonzero.size() < 2) continue;
-            Wide reach = group.coin.certain ? word : t;
-            if(category.uniform) cost += reach;
-            // draw_present tests each nonuniform choice only if the
-            // site fired and every preceding conditional coin missed.
-            for(const auto& coin : category.conditional) {
-                if(coin.certain) break;
-                if(!coin.threshold) continue;
-                cost += reach;
-                reach -= (reach * coin.threshold) >> 64;
-            }
+        for(const auto& coin : category.conditional) {
+            if(coin.certain) break;
+            if(!coin.threshold) continue;
+            cost += reach;
+            reach -= (reach * coin.threshold) >> 64;
         }
         return cost;
     }
 
+    static Wide scan_words(const FileNoisePlan::Occurrences& group) {
+        if(group.coin.certain) return 0;
+        // A short tail scans one site at a time. For 64 lanes about one
+        // is unresolved after six planes, fewer for short binary coins.
+        size_t planes = std::min(7, 64 - __builtin_ctzll(group.coin.threshold));
+        size_t n = group.sites.size(), tail = n % 64;
+        return word * (n / 64 * planes + (tail < 8 ? tail : planes));
+    }
+
+    static bool use_gap(const FileNoisePlan::Occurrences& group, Wide extra, size_t sites) {
+        // A 64-site scan gets cheaper for short binary expansions.
+        uint64_t t = group.coin.threshold;
+        uint64_t limit = (t << 4) == 0 ? uint64_t(1) << 61 : UINT64_MAX / 20 * 3;
+        if(t >= limit) return false;
+        // Each extra Philox word for choices costs two 32-bit gap draws.
+        // Allow about 32 words for starting a scan, shared across groups.
+        return extra < group.sites.size() * ((limit - t) / 2 + 32 * word / sites);
+    }
+
     NoiseBlocks(const FileNoisePlan& plan, NoiseSampler method) {
         if(method == NoiseSampler::Scan || plan.guarded) return;
-        // Many small groups can dominate the scan. Apply the setup cutoff
-        // to the whole sparse workload, not to each probability separately.
-        if(method == NoiseSampler::Auto) {
-            size_t sparse_sites = 0;
-            for(const auto& group : plan.occurrences) {
-                if(use_gap(group)) sparse_sites += group.sites.size();
-                if(sparse_sites >= 8) break;
-            }
-            if(sparse_sites < 8) return;
-        }
+        std::vector<size_t> skipped;
+        size_t sparse_sites = 0;
+        Wide words = 0;
+        uniform.resize(plan.categories.size());
         for(size_t i = 0; i < plan.occurrences.size(); ++i) {
             const auto& group = plan.occurrences[i];
-            if(group.coin.certain || (method == NoiseSampler::Auto && !use_gap(group))) {
-                scanned.push_back(i);
-                continue;
+            Wide choices = 0, extra = 0;
+            for(auto j : group.sites) {
+                const auto& category = *plan.categories[j];
+                auto n = category.size;
+                if(category.uniform && n == category.nonzero.size() && (n == 1 || n == 3 || n == 15))
+                    uniform[j] = uint8_t(n);
+                auto cost = choice_words(category);
+                choices += cost;
+                // The uniform fast path normally uses the spare byte.
+                if(!uniform[j]) extra += cost;
             }
+            if(group.coin.certain || (method == NoiseSampler::Auto && !use_gap(group, extra, plan.categories.size()))) {
+                scanned.push_back(i);
+                words += scan_words(group) + choices;
+            } else {
+                skipped.push_back(i);
+                sparse_sites += group.sites.size();
+            }
+        }
+        // Apply the setup cutoff to the whole sparse workload.
+        if(method == NoiseSampler::Auto && sparse_sites < 8) return;
+        for(auto i : skipped) {
+            const auto& group = plan.occurrences[i];
             size_t length = std::min(NoiseGap::window, group.sites.size() * width);
             sparse.push_back({i, NoiseGap(group.coin, length)});
         }
-        if(sparse.empty()) return;
-        // MT setup pays off at roughly 48 residual words per shot. Sum
-        // across groups because the whole scan shares one generator.
-        Wide words = 0;
-        for(auto i : scanned) words += scan_words(plan, plan.occurrences[i]);
+        // The residual scans share one generator per shot.
         long_scan = words >= 48 * word;
-        uniform.reserve(plan.categories.size());
-        for(const auto& ptr : plan.categories) {
-            auto n = ptr->size;
-            uniform.push_back(ptr->uniform && n == ptr->nonzero.size() && (n == 1 || n == 3 || n == 15) ? n : 0);
-        }
     }
 };
 

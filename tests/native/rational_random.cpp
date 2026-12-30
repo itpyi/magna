@@ -51,6 +51,30 @@ static void check_mixed_scans() {
     assert(!skew(16, 236, 0) && skew(16, 236, 14));
 }
 
+static void check_skip_choices() {
+    // Both channels fire at 9.6%. Only the uniform one can use the spare byte.
+    auto channel = [](int small, int last) {
+        std::vector<FileFraction> p(15, {small, 10000});
+        p.back() = {last, 10000};
+        return std::make_shared<FileNoiseCategory>(std::move(p));
+    };
+    auto uniform = channel(64, 64), skew = channel(60, 120);
+    FileNoisePlan plan;
+    auto skips = [&](size_t n) {
+        plan.categories.assign(1024, uniform);
+        std::fill_n(plan.categories.begin(), n, skew);
+        plan.prepare_weights();
+        assert(plan.occurrences.size() == 1);
+        return !NoiseBlocks(plan, NoiseSampler::Auto).sparse.empty();
+    };
+    assert(skips(0) && skips(1));
+    assert(!skips(1024));
+    assert(!NoiseBlocks(plan, NoiseSampler::Skip).sparse.empty());
+    plan.categories.assign(1024, channel(1, 2));
+    plan.prepare_weights();
+    assert(!NoiseBlocks(plan, NoiseSampler::Auto).sparse.empty());
+}
+
 static void check_block_key() {
     FileNoisePlan plan;
     plan.categories.push_back(std::make_shared<FileNoiseCategory>(std::vector<FileFraction>{{1, 16}}));
@@ -120,6 +144,7 @@ static void check_noise_blocks() {
 
 int main() {
     check_mixed_scans();
+    check_skip_choices();
     check_block_key();
     check_noise_blocks();
     RationalCoin third(Integer(1), Integer(3));
