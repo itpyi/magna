@@ -13,6 +13,8 @@ For CPU `run`, pass `options={"noise_sampler": "auto"}` (the default), `"scan"` 
 `scan` checks every site. `skip` jumps between faults.
 `auto` considers the total number of sparse sites and chooses which probability groups to skip.
 The first CPU `run` builds any tables needed for skipping. Later runs on the same compiled circuit reuse them.
+With many distinct probabilities, the tables can increase first-run time and memory use.
+For a short run on such a circuit, `scan` avoids this setup.
 All three use the same noise distribution. Changing the method can change results for a fixed seed.
 
 Circuits with guarded noise always use the scan.

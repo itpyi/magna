@@ -5,8 +5,6 @@
 #include "../foundation/philox.hpp"
 
 namespace magic_native {
-enum class NoiseSampler { Auto, Scan, Skip };
-
 struct NoiseBlocks {
     static constexpr size_t width = 64;
     struct Group {
@@ -25,18 +23,35 @@ struct NoiseBlocks {
         return !group.coin.certain && t < (short_binary ? uint64_t(1) << 61 : UINT64_MAX / 20 * 3);
     }
 
-    // Only a cost estimate. A tail shorter than eight uses one word per
-    // site. For 64 lanes about one is unresolved after six random planes,
-    // and a short binary threshold can exhaust its bits sooner.
-    static size_t scan_words(const FileNoisePlan& plan, const FileNoisePlan::Occurrences& group) {
-        size_t choices = 0;
-        for(auto j : group.sites) choices += plan.categories[j]->nonzero.size() > 1;
-        if(group.coin.certain) return choices;
+    // Estimate random words in units of 2^-64 so fractional costs add
+    // across groups without rounding the sampler decision per group.
+    using Wide = __uint128_t;
+    static constexpr Wide word = Wide(1) << 64;
+    static Wide scan_words(const FileNoisePlan& plan, const FileNoisePlan::Occurrences& group) {
         uint64_t t = group.coin.threshold;
-        size_t planes = std::min(7, 64 - __builtin_ctzll(t));
-        size_t n = group.sites.size(), tail = n % 64;
-        // Charge a categorical draw only when a multi-choice site fires.
-        return n / 64 * planes + (tail < 8 ? tail : planes) + size_t((__uint128_t(t) * choices) >> 64);
+        Wide cost = 0;
+        if(!group.coin.certain) {
+            // A short tail scans one site at a time. For 64 lanes about one
+            // is unresolved after six planes, fewer for short binary coins.
+            size_t planes = std::min(7, 64 - __builtin_ctzll(t));
+            size_t n = group.sites.size(), tail = n % 64;
+            cost = word * (n / 64 * planes + (tail < 8 ? tail : planes));
+        }
+        for(auto j : group.sites) {
+            const auto& category = *plan.categories[j];
+            if(category.nonzero.size() < 2) continue;
+            Wide reach = group.coin.certain ? word : t;
+            if(category.uniform) cost += reach;
+            // draw_present tests each nonuniform choice only if the
+            // site fired and every preceding conditional coin missed.
+            for(const auto& coin : category.conditional) {
+                if(coin.certain) break;
+                if(!coin.threshold) continue;
+                cost += reach;
+                reach -= (reach * coin.threshold) >> 64;
+            }
+        }
+        return cost;
     }
 
     NoiseBlocks(const FileNoisePlan& plan, NoiseSampler method) {
@@ -63,9 +78,9 @@ struct NoiseBlocks {
         if(sparse.empty()) return;
         // MT setup pays off at roughly 48 residual words per shot. Sum
         // across groups because the whole scan shares one generator.
-        size_t words = 0;
+        Wide words = 0;
         for(auto i : scanned) words += scan_words(plan, plan.occurrences[i]);
-        long_scan = words >= 48;
+        long_scan = words >= 48 * word;
         uniform.reserve(plan.categories.size());
         for(const auto& ptr : plan.categories) {
             auto n = ptr->size;
@@ -78,7 +93,7 @@ class NoiseBlock {
     struct Hit { size_t site; int64_t choice; };
     std::array<std::vector<Hit>, NoiseBlocks::width> rows;
     std::shared_ptr<const NoiseBlocks> owner;
-    uint64_t cached = UINT64_MAX;
+    uint64_t cached = UINT64_MAX, cached_key = 0;
 
     void fill(const FileNoisePlan& plan, const NoiseBlocks& blocks, uint64_t block, uint64_t key) {
         for(auto& row : rows) row.clear();
@@ -112,6 +127,7 @@ class NoiseBlock {
             }
         }
         cached = block;
+        cached_key = key;
     }
 
 public:
@@ -128,7 +144,7 @@ public:
     NoiseCounts sample(const FileNoisePlan& plan, const std::shared_ptr<const NoiseBlocks>& blocks, uint64_t shot,
             uint64_t key, Receive receive) {
         auto block = shot / NoiseBlocks::width;
-        if(cached != block || owner != blocks) {
+        if(cached != block || cached_key != key || owner != blocks) {
             fill(plan, *blocks, block, key);
             owner = blocks;
         }

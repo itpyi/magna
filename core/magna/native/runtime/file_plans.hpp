@@ -6,7 +6,6 @@
 #include "../evaluate/boundary_trace.hpp"
 #include "../evaluate/reference_network.hpp"
 #include "noise_compile.hpp"
-#include "noise_block.hpp"
 #include "file_statistics.hpp"
 #include "../foundation/bounded_cache.hpp"
 #include <chrono>

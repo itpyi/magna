@@ -35,6 +35,35 @@ static void check_mixed_scans() {
     plan.prepare_weights();
     NoiseBlocks long_scan(plan, NoiseSampler::Auto);
     assert(long_scan.sparse.size() == 1 && long_scan.scanned.size() == 9 && long_scan.long_scan);
+
+    // One fired site can take up to fourteen conditional comparisons.
+    auto skew = [&](size_t n, int weight, size_t heavy) {
+        std::vector<FileFraction> probabilities(15, {1, 1000});
+        probabilities[heavy] = {weight, 1000};
+        auto cat = std::make_shared<FileNoiseCategory>(std::move(probabilities));
+        plan.categories.resize(8);
+        plan.categories.insert(plan.categories.end(), n, cat);
+        plan.prepare_weights();
+        return NoiseBlocks(plan, NoiseSampler::Auto).long_scan;
+    };
+    assert(skew(167, 236, 14) && skew(168, 236, 14));
+    assert(skew(47, 986, 14));  // Certain occurrence still needs a choice.
+    assert(!skew(16, 236, 0) && skew(16, 236, 14));
+}
+
+static void check_block_key() {
+    FileNoisePlan plan;
+    plan.categories.push_back(std::make_shared<FileNoiseCategory>(std::vector<FileFraction>{{1, 16}}));
+    plan.prepare_weights();
+    auto blocks = std::make_shared<const NoiseBlocks>(plan, NoiseSampler::Skip);
+    auto fires = [&](NoiseBlock& block, uint64_t key) {
+        bool hit = false;
+        block.sample(plan, blocks, 0, key, [&](size_t, int64_t) { hit = true; });
+        return hit;
+    };
+    NoiseBlock reused, fresh;
+    assert(fires(reused, 0) && !fires(fresh, 1));
+    assert(fires(reused, 1) == fires(fresh, 1));
 }
 
 // Disjoint pairs within each check give binomial counts. The last
@@ -91,6 +120,7 @@ static void check_noise_blocks() {
 
 int main() {
     check_mixed_scans();
+    check_block_key();
     check_noise_blocks();
     RationalCoin third(Integer(1), Integer(3));
     assert(third.threshold == 0x5555555555555555ULL);

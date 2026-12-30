@@ -1,6 +1,7 @@
 // Native ownership and execution of whole fixed-input file query families.
 #pragma once
 #include "file_plans.hpp"
+#include "noise_block.hpp"
 #include "affine_proposal.hpp"
 #include "observation.hpp"
 #include "compile_symbols.hpp"
@@ -599,6 +600,10 @@ public:
         }
         if(limits.noise_sampler != updated.noise_sampler) noise_blocks.reset();
         limits = std::move(updated);
+    }
+    bool uses_noise_blocks() {
+        if(!noise_blocks) noise_blocks = std::make_shared<NoiseBlocks>(noise, limits.noise_sampler);
+        return !noise_blocks->sparse.empty();
     }
     ActualNoise draw(const ExecutionHooks& hooks, NoiseCounts* pending = nullptr) const {
         if(noise.categories.empty()) return {};

@@ -315,6 +315,8 @@ struct NoiseCounts {
     }
 };
 
+enum class NoiseSampler { Auto, Scan, Skip };
+
 struct NoiseWeightOptions {
     std::optional<size_t> max_entries;
     size_t miss_budget = 32;
