@@ -303,7 +303,6 @@ struct CompiledExperiment {
         if(this->task.boundaries.has_target) this->task.boundaries.target_records = this->source.target_records();
         const auto& input = this->task;
         validate_trace_outcomes(input.boundaries.selection.size(), input.outcomes);
-        noise_blocks = std::make_shared<NoiseBlocks>(this->noise, this->limits.noise_sampler);
         family = plan_file_queries(this->source.controls,
                 this->source.recovery_controls ? &*this->source.recovery_controls : nullptr, this->task.boundaries);
     }
@@ -598,8 +597,7 @@ public:
             frames.clear();
             complete = false;
         }
-        if(limits.noise_sampler != updated.noise_sampler)
-            noise_blocks = std::make_shared<NoiseBlocks>(noise, updated.noise_sampler);
+        if(limits.noise_sampler != updated.noise_sampler) noise_blocks.reset();
         limits = std::move(updated);
     }
     ActualNoise draw(const ExecutionHooks& hooks, NoiseCounts* pending = nullptr) const {

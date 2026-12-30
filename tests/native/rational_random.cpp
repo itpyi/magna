@@ -17,6 +17,26 @@ struct ScriptedRng {
         return values[position++];
     }
 };
+static void check_mixed_scans() {
+    FileNoisePlan plan;
+    auto add = [&](size_t sites, int numerator, int denominator) {
+        auto cat = std::make_shared<FileNoiseCategory>(std::vector<FileFraction>{{numerator, denominator}});
+        plan.categories.insert(plan.categories.end(), sites, cat);
+    };
+    add(8, 1, 1000);
+    // One bit plane covers all 64 fair coins.
+    add(64, 1, 2);
+    plan.prepare_weights();
+    NoiseBlocks short_scan(plan, NoiseSampler::Auto);
+    assert(short_scan.sparse.size() == 1 && !short_scan.long_scan);
+    // Fewer sites across short groups can need many more random words.
+    plan.categories.resize(8);
+    for(int i = 0; i < 9; ++i) add(7, 250, 1001 + i);
+    plan.prepare_weights();
+    NoiseBlocks long_scan(plan, NoiseSampler::Auto);
+    assert(long_scan.sparse.size() == 1 && long_scan.scanned.size() == 9 && long_scan.long_scan);
+}
+
 // Disjoint pairs within each check give binomial counts. The last
 // histogram bin collects all draws with eleven or more physical faults.
 static void check_noise_blocks() {
@@ -70,6 +90,7 @@ static void check_noise_blocks() {
 }
 
 int main() {
+    check_mixed_scans();
     check_noise_blocks();
     RationalCoin third(Integer(1), Integer(3));
     assert(third.threshold == 0x5555555555555555ULL);

@@ -1398,13 +1398,21 @@ int main() {
                     require(a[j] && b[j] && a[j]->c == b[j]->c && a[j]->power == b[j]->power,
                             "projected draw agrees with the exact physical query");
             }
+            require(!run.noise_blocks, "preparation and individual draws leave the gap tables unallocated");
             // Replay the actual skipped faults via the supplied-noise path.
             // Construct the weight independently, including invisible actions.
             auto limits = run.limits;
             limits.noise_sampler = NoiseSampler::Skip;
             run.configure(limits);
+            require(!run.noise_blocks, "reconfiguration does not build gap tables");
+            FileBatch batch;
+            ExecutionHooks hooks;
+            hooks.seed = []() { return uint64_t(47); };
+            require(batch.noise_draw(run, hooks, 0).has_value(), "forced skip on short groups");
+            auto tables = run.noise_blocks;
+            require(tables && batch.noise_draw(run, hooks, 64) && run.noise_blocks == tables,
+                    "the first CPU batch creates reusable tables");
             NoiseBlock block;
-            require(!run.noise_blocks->sparse.empty(), "forced skip on short groups");
             for(size_t shot = 0; shot < 130; ++shot) {
                 FileNoiseDraw selected;
                 std::set<size_t> present;

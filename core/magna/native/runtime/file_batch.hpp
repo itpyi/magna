@@ -21,8 +21,10 @@ struct FileBatch {
     // splits a batch for a progress report or the diagnostic window.
     std::optional<uint64_t> key;
     NoiseBlock noise_block;
-    std::optional<CompiledExperiment::BlockDraw> noise_draw(const CompiledExperiment& run,
+    std::optional<CompiledExperiment::BlockDraw> noise_draw(CompiledExperiment& run,
             const ExecutionHooks& hooks, size_t shot) {
+        // Only CPU runs need gap tables. Reuse them across runs of this compiled circuit.
+        if(!run.noise_blocks) run.noise_blocks = std::make_shared<NoiseBlocks>(run.noise, run.limits.noise_sampler);
         if(run.noise_blocks->sparse.empty()) return {};
         if(!key) key = hooks.seed();
         return CompiledExperiment::BlockDraw{noise_block, shot, *key};

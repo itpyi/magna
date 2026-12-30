@@ -11,7 +11,8 @@ The experimental [CUDA sampler](cuda.md) runs physical and importance sampling o
 
 For CPU `run`, pass `options={"noise_sampler": "auto"}` (the default), `"scan"` or `"skip"`.
 `scan` checks every site. `skip` jumps between faults.
-`auto` chooses for each group of sites with the same proposal probability.
+`auto` considers the total number of sparse sites and chooses which probability groups to skip.
+The first CPU `run` builds any tables needed for skipping. Later runs on the same compiled circuit reuse them.
 All three use the same noise distribution. Changing the method can change results for a fixed seed.
 
 Circuits with guarded noise always use the scan.

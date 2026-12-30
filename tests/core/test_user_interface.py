@@ -69,6 +69,27 @@ class CompiledRunTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'noise_sampler'):
                 compile_circuit(circuit, options={'noise_sampler': invalid}, **kwargs)
 
+    def test_short_sparse_groups_across_the_scalar_scan_cutoff(self):
+        # A group growing from seven sites to eight used to move all the
+        # other short groups onto a much more expensive random stream.
+        def sample(text, mode, step=None):
+            circuit = parse_circuit(text + 'M 0\nOBSERVABLE_INCLUDE(0) rec[-1]')
+            with redirect_stderr(StringIO()), redirect_stdout(StringIO()):
+                r = run(circuit, task={'error_observables': [0]}, options={'noise_sampler': mode},
+                        shots=193, seed=47, progress_every=step, weight_diagnostics_shots=71)
+            self.assertEqual(r['completed'], 193)
+            return r['estimates'], r['standard_errors'], r['weights']
+
+        rest = ''.join(f'REPEAT 7 {{\nX_ERROR(1/{d}) 0\n}}\n' for d in range(101, 117))
+        for n in (7, 8):
+            with self.subTest(n=n):
+                sparse = f'REPEAT {n} {{\nX_ERROR(1/100) 0\n}}\n' + rest
+                expected = sample(sparse, 'skip')
+                self.assertEqual(sample(sparse, 'auto'), expected)
+                self.assertEqual(sample(sparse, 'auto', 17), expected)
+                mixed = sparse + 'REPEAT 513 {\nDEPOLARIZE1(1/4) 0\n}\n'
+                self.assertEqual(sample(mixed, 'auto', 63), sample(mixed, 'auto'))
+
     def test_noise_sampler_fallback_and_projection(self):
         def simulate(text, mode, budget):
             circuit = parse_circuit(text + '\nM 0\nOBSERVABLE_INCLUDE(0) rec[-1]')
