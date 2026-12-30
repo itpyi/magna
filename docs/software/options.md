@@ -26,6 +26,7 @@ Add `"max_seconds": 600`, for example, to bound the wall-clock time of a run.
 | `noise_weight_cache_miss_budget` | CPU `run` | Weighted miss balance at which reuse stops (default 32, zero keeps trying) |
 | `max_queries` | runtime | Number of network evaluations in a run |
 | `max_seconds` | runtime | Wall-clock time, checked between evaluations |
+| `noise_sampler` | CPU `run` | `auto` (default), `scan` or `skip`. See [drawing faults](sampling.md#drawing-faults). |
 | `history_sampler` | runtime | `affine_support` (default) or `exact_marginal`; see [sampling methods](sampling.md#history-samplers) |
 
 Integer limits must be nonnegative (`max_plans` and `max_queries` at least one);

@@ -7,6 +7,16 @@ the *noise proposal* (physical or importance) and the *history sampler*
 
 The experimental [CUDA sampler](cuda.md) runs physical and importance sampling of supported tasks on an NVIDIA GPU.
 
+## Drawing faults
+
+For CPU `run`, pass `options={"noise_sampler": "auto"}` (the default), `"scan"` or `"skip"`.
+`scan` checks every site. `skip` jumps between faults.
+`auto` chooses for each group of sites with the same proposal probability.
+All three use the same noise distribution. Changing the method can change results for a fixed seed.
+
+Circuits with guarded noise always use the scan.
+This option does not affect individual `sample` calls, enumeration or CUDA.
+
 ## Physical sampling
 
 By default faults are drawn from the error model declared in the circuit.
@@ -303,6 +313,10 @@ For deterministic decoders, use the same package version, API, configuration and
 to reproduce faults, sampled histories and decoder decisions for the same completed draws.
 Changing the internal batch size or progress interval can regroup callback rows
 while preserving each draw's results in a completed CPU `run`.
+
+When skipping faults, the CPU sampler groups consecutive draws into fixed blocks of 64.
+It uses a separate Philox stream per block and keeps unused rows across progress reports.
+A short final block uses only the requested rows.
 
 Eligible [batch decoder](controllers.md#batch-decoders) runs use the first 64 bits
 from Python's seeded random generator as the key for a Philox stream indexed by draw.

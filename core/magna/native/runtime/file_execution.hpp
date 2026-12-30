@@ -211,6 +211,7 @@ struct CompiledExperiment {
     std::shared_ptr<const FileNoisePlan> noise_owner;
     const FileNoisePlan& noise;
     RuntimeLimits limits;
+    std::shared_ptr<const NoiseBlocks> noise_blocks;
     PhaseDatabase database;
     RunContext context;
     PlanRepository plans;
@@ -302,6 +303,7 @@ struct CompiledExperiment {
         if(this->task.boundaries.has_target) this->task.boundaries.target_records = this->source.target_records();
         const auto& input = this->task;
         validate_trace_outcomes(input.boundaries.selection.size(), input.outcomes);
+        noise_blocks = std::make_shared<NoiseBlocks>(this->noise, this->limits.noise_sampler);
         family = plan_file_queries(this->source.controls,
                 this->source.recovery_controls ? &*this->source.recovery_controls : nullptr, this->task.boundaries);
     }
@@ -596,6 +598,8 @@ public:
             frames.clear();
             complete = false;
         }
+        if(limits.noise_sampler != updated.noise_sampler)
+            noise_blocks = std::make_shared<NoiseBlocks>(noise, updated.noise_sampler);
         limits = std::move(updated);
     }
     ActualNoise draw(const ExecutionHooks& hooks, NoiseCounts* pending = nullptr) const {
@@ -1052,29 +1056,42 @@ public:
     }
     // Aggregate-only draw. The likelihood of a zero row and the unselected
     // mass under an affine proposal are never exposed to single-draw callers.
+    struct BlockDraw {
+        NoiseBlock& block;
+        size_t shot;
+        uint64_t key;
+    };
     void start_batch_draw(CausalSample& draw_state, Bits& symbols, NoiseCounts& counts, bool pending,
-            NoiseWeightCache& weights) {
+            NoiseWeightCache& weights, std::optional<BlockDraw> block) {
         const auto& hooks = draw_state.hooks;
         if(!selection_checks.rows.empty()) draw_state.checks = &selection_checks;
         if(symbol_plan) {
-            const auto& map = symbol_plan->faults;
-            map.start(symbols);
+            symbol_plan->faults.start(symbols);
             draw_state.symbols = &symbols;
-            if(!noise.categories.empty()) {
-                counts = sample_categories(noise, hooks.seed(), true, [&](size_t site, int64_t choice) {
-                    map.fault(symbols, site, size_t(choice));
-                });
-            }
-        } else draw_state.result.noise = draw(hooks, &counts);
+        }
+        if(block) {
+            auto& drawn = draw_state.result.noise.drawn;
+            counts = block->block.sample(noise, noise_blocks, block->shot, block->key, [&](size_t site, int64_t choice) {
+                if(symbol_plan) symbol_plan->faults.fault(symbols, site, size_t(choice));
+                else drawn.push_back(int64_t(noise.offsets[site] + size_t(choice)));
+            });
+            if(!symbol_plan) std::sort(drawn.begin(), drawn.end());
+        } else if(!symbol_plan) draw_state.result.noise = draw(hooks, &counts);
+        else if(!noise.categories.empty()) {
+            counts = sample_categories(noise, hooks.seed(), true, [&](size_t site, int64_t choice) {
+                symbol_plan->faults.fault(symbols, site, size_t(choice));
+            });
+        }
         if(!pending && !noise.categories.empty())
             weights.complete(noise_owner, counts, draw_state.result.noise, limits.noise_weights);
         draw_state.initialize();
     }
-    HistoryResult sample_batch(const ExecutionHooks& hooks, bool diagnostics, Bits& symbols, NoiseWeightCache& weights) {
+    HistoryResult sample_batch(const ExecutionHooks& hooks, bool diagnostics, Bits& symbols, NoiseWeightCache& weights,
+            std::optional<BlockDraw> block = {}) {
         CausalSample draw_state(*this, hooks, false);
         NoiseCounts counts;
         const bool pending = !diagnostics && !noise.factor_powers.empty();
-        start_batch_draw(draw_state, symbols, counts, pending, weights);
+        start_batch_draw(draw_state, symbols, counts, pending, weights, block);
         auto result = draw_state.finish(diagnostics, pending);
         if(pending && !result.masses.acceptance.zero())
             weights.complete(noise_owner, counts, result.noise, limits.noise_weights);

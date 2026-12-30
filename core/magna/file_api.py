@@ -217,12 +217,16 @@ def _task(circuit, supplied):
 def _options(supplied):
     options = dict(supplied or {})
     options.setdefault('history_sampler', 'affine_support')
-    unknown = set(options) - NATIVE_LIMITS - RUN_LIMITS - {'history_sampler'}
-    if unknown: raise _unknown('options', unknown, NATIVE_LIMITS | RUN_LIMITS | {'history_sampler'})
+    known = NATIVE_LIMITS | RUN_LIMITS | {'history_sampler', 'noise_sampler'}
+    unknown = set(options) - known
+    if unknown: raise _unknown('options', unknown, known)
     for key, value in options.items():
         if key == 'history_sampler':
             if value not in HISTORY_SAMPLERS:
                 raise ValueError(f'history_sampler must be affine_support or exact_marginal, not {value!r}')
+        elif key == 'noise_sampler':
+            if value not in ('auto', 'scan', 'skip'):
+                raise ValueError(f'noise_sampler must be auto, scan or skip, not {value!r}')
         elif key == 'max_seconds':
             if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
                 raise ValueError(f'max_seconds must be a finite positive number, not {value!r}')

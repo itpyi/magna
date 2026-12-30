@@ -19,6 +19,8 @@ Notable changes to magna, newest first.
 
 ### Changed
 
+- CPU `run` can skip long stretches without faults. This can change results for a fixed seed.
+  Set `noise_sampler` to `scan` to keep the previous noise stream.
 - CPU importance sampling can be faster when fault counts repeat across noise rates. You can tune or disable weight reuse.
 - On the CPU, `run` can sample noisy circuits faster and complete more draws under `max_queries`.
   When a draw cannot pass postselection, `run` can skip network evaluations

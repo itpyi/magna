@@ -44,6 +44,28 @@ def factory(config):
 
 
 class DecoderBatchTests(unittest.TestCase):
+    def test_skipped_noise_across_decoder_batches(self):
+        def experiment(chunks):
+            calls = []
+            reg = ControllerRegistry()
+            def echo(rows):
+                calls.extend(rows[:, 0].tolist())
+                return rows.copy()
+            reg.register('echo', batch=echo, version='1')
+            circuit = parse_circuit(
+                'REPEAT 65 {\nX_ERROR(1/97) 0\n}\nM(1/11) 0\nDETECTOR rec[-1]\n'
+                'CONTROL[echo] det[0] -> ctrl[0]\nCX ctrl[0] 1\nM 1\nOBSERVABLE_INCLUDE(0) rec[-1]',
+                controllers=reg)
+            plan = compile_circuit(circuit, task={'error_observables': [0]}, options={'noise_sampler': 'skip'})
+            data = simulate(plan, chunks, True)
+            self.assertEqual(len(calls), 137)
+            self.assertEqual(set(calls), {0, 1})
+            return data, calls
+
+        reference = experiment([137])
+        for chunks in ([1] * 137, [17, 46, 2, 63, 9]):
+            self.assertEqual(experiment(chunks), reference)
+
     def test_indexed_scalar_reference(self):
         def experiment(batch, recovery, importance, chunks, collect):
             trace = defaultdict(list)

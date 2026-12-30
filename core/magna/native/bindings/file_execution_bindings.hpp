@@ -33,6 +33,12 @@ PyObject* execution_error() {
 RuntimeLimits read_runtime_limits(PyObject* raw) {
     RuntimeLimits limits;
     limits.phase = phase_limits(raw);
+    if(auto* value = PyDict_GetItemString(raw, "noise_sampler")) {
+        auto method = file_text(value);
+        if(method == "scan") limits.noise_sampler = NoiseSampler::Scan;
+        else if(method == "skip") limits.noise_sampler = NoiseSampler::Skip;
+        else if(method != "auto") throw std::invalid_argument("noise_sampler must be auto, scan or skip");
+    }
     if(auto* value = PyDict_GetItemString(raw, "history_sampler")) {
         auto method = file_text(value);
         if(method != "affine_support" && method != "exact_marginal")

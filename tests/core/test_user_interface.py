@@ -38,6 +38,55 @@ class CompiledRunTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'already fixes its task, sampling; pass them to compile_circuit'):
             run(compiled, task={}, sampling={'method': 'physical'})
 
+    def test_noise_sampler_modes_and_block_boundaries(self):
+        circuit = parse_circuit('REPEAT 67 {\nDEPOLARIZE1(1/37) 0\nZ_ERROR(1/73) 2\n}\n'
+                                'M(1/37) 0\nOBSERVABLE_INCLUDE(0) rec[-1]')
+        kwargs = dict(task={'error_observables': [0]}, sampling={'method': 'importance', 'proposal_scale': '2'})
+
+        def result(plan, step=None, cutoff=71):
+            with redirect_stderr(StringIO()), redirect_stdout(StringIO()):
+                r = run(plan, shots=193, seed=47, progress_every=step, weight_diagnostics_shots=cutoff)
+            self.assertEqual(r['completed'], 193)
+            return [r[k] for k in ('estimates', 'standard_errors', 'weights', 'efficiency')]
+
+        plan = compile_circuit(circuit, **kwargs)
+        expected = result(plan)
+        for mode in ('auto', 'skip', 'scan'):
+            with self.subTest(mode=mode):
+                compiled = compile_circuit(circuit, options={'noise_sampler': mode}, **kwargs)
+                reference = result(compiled)
+                if mode == 'scan':
+                    self.assertNotEqual(reference, expected)
+                else:
+                    self.assertEqual(reference, expected)
+                for step in (1, 17, 63, 64, 65, 191):
+                    self.assertEqual(result(compiled, step), reference)
+                self.assertEqual(result(compiled, 31, 0)[:2], reference[:2])
+                self.assertEqual(result(compiled, 33, 193)[:2], reference[:2])
+                plan.options['noise_sampler'] = mode
+                self.assertEqual(result(plan), reference)
+        for invalid in ('block', True, None, 0):
+            with self.assertRaisesRegex(ValueError, 'noise_sampler'):
+                compile_circuit(circuit, options={'noise_sampler': invalid}, **kwargs)
+
+    def test_noise_sampler_fallback_and_projection(self):
+        def simulate(text, mode, budget):
+            circuit = parse_circuit(text + '\nM 0\nOBSERVABLE_INCLUDE(0) rec[-1]')
+            plan = compile_circuit(circuit, task={'error_observables': [0]},
+                                   options={'noise_sampler': mode, 'max_table_bytes': budget})
+            r = run(plan, shots=257, seed=428)
+            self.assertEqual(r['completed'], 257)
+            return r['estimates'], r['standard_errors'], r['weights']
+
+        sparse = 'REPEAT 73 {\nX_ERROR(1/100) 0\n}'
+        dense = 'REPEAT 73 {\nX_ERROR(1/2) 0\n}'
+        guarded = sparse + '\nH 1\nM 1\nX_ERROR(1/4) rec[-1] 0'
+        self.assertEqual(simulate(guarded, 'skip', 4096), simulate(guarded, 'scan', 4096))
+        self.assertEqual(simulate(dense, 'auto', 4096), simulate(dense, 'scan', 4096))
+        for text in (sparse, sparse + '\n' + dense):
+            for mode in ('skip', 'auto'):
+                self.assertEqual(simulate(text, mode, 256), simulate(text, mode, 65536))
+
     def test_noise_weight_cache_options_preserve_seeded_results(self):
         circuit = parse_circuit('X_ERROR(1/11) 0 1\nZ_ERROR(1/7) 2\nM 0 1\nDETECTOR rec[-1]\n'
                                 'POSTSELECT det[0]\nOBSERVABLE_INCLUDE(0) rec[-2]')

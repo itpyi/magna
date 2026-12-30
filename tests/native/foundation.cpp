@@ -1398,6 +1398,46 @@ int main() {
                     require(a[j] && b[j] && a[j]->c == b[j]->c && a[j]->power == b[j]->power,
                             "projected draw agrees with the exact physical query");
             }
+            // Replay the actual skipped faults via the supplied-noise path.
+            // Construct the weight independently, including invisible actions.
+            auto limits = run.limits;
+            limits.noise_sampler = NoiseSampler::Skip;
+            run.configure(limits);
+            NoiseBlock block;
+            require(!run.noise_blocks->sparse.empty(), "forced skip on short groups");
+            for(size_t shot = 0; shot < 130; ++shot) {
+                FileNoiseDraw selected;
+                std::set<size_t> present;
+                block.sample(*law, run.noise_blocks, shot, 47, [&](size_t site, int64_t choice) {
+                    require(present.insert(site).second, "at most one alternative per site");
+                    selected.selected.push_back(int64_t(law->offsets[site]) + choice);
+                });
+                std::sort(selected.selected.begin(), selected.selected.end());
+                for(size_t j = 0; j < law->factors.size(); ++j) {
+                    const auto& factor = law->factors[j][present.count(j)];
+                    selected.weight.n = selected.weight.n * factor.n;
+                    selected.weight.d = selected.weight.d * factor.d;
+                }
+                uint64_t next = shot;
+                replay_hooks.seed = [&]() { return next++; };
+                inputs.clear();
+                auto reference = run.sample(replay_hooks, noise_actions(*law, selected));
+                auto reports = inputs;
+                inputs.clear();
+                next = shot;
+                auto actual = run.sample_batch(replay_hooks, true, symbols, weights,
+                        CompiledExperiment::BlockDraw{block, shot, 47});
+                require(inputs == reports && reference.proposal_denominator == actual.proposal_denominator,
+                        "skipped draws preserve report flips and feedback");
+                require(selected.weight.n * actual.noise.weight.d == selected.weight.d * actual.noise.weight.n,
+                        "skipped physical likelihood");
+                auto a = reference.masses.exact_row(), b = actual.masses.exact_row();
+                a.push_back(reference.masses.target_success);
+                b.push_back(actual.masses.target_success);
+                for(size_t j = 0; j < a.size(); ++j)
+                    require(a[j] && b[j] && a[j]->c == b[j]->c && a[j]->power == b[j]->power,
+                            "skipped draw agrees with supplied actions");
+            }
             if(!feedback) require(rejected && accepted, "exercise both deferred likelihood paths");
             require(choices.size() == law->actions.size(), "replay reaches every categorical alternative");
             // The first example has four single actions and a two-qubit

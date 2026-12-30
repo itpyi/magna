@@ -6,6 +6,7 @@
 #include "../evaluate/boundary_trace.hpp"
 #include "../evaluate/reference_network.hpp"
 #include "noise_compile.hpp"
+#include "noise_block.hpp"
 #include "file_statistics.hpp"
 #include "../foundation/bounded_cache.hpp"
 #include <chrono>
@@ -20,6 +21,7 @@ struct RuntimeLimits : BoundaryLimits {
     std::optional<size_t> queries;
     std::optional<double> seconds;
     NoiseWeightOptions noise_weights;
+    NoiseSampler noise_sampler = NoiseSampler::Auto;
 };
 struct RunContext {
     std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();
