@@ -90,6 +90,15 @@ class CompiledRunTests(unittest.TestCase):
                 mixed = sparse + 'REPEAT 513 {\nDEPOLARIZE1(1/4) 0\n}\n'
                 self.assertEqual(self._noise_result(mixed, 'auto', 63), self._noise_result(mixed, 'auto'))
 
+    def test_auto_applies_short_and_long_residual_scans(self):
+        # The sparse group enables skipping. Only the certain X in the scan
+        # touches the measured qubit, so every shot must report an error.
+        sparse = 'REPEAT 8 {\nZ_ERROR(1/1000) 1\n}\n'
+        for dense in ('', 'REPEAT 512 {\nZ_ERROR(1/3) 1\n}\n'):
+            with self.subTest(long_scan=bool(dense)):
+                estimates, _, _ = self._noise_result(sparse + dense + 'X_ERROR(1) 0\n', 'auto')
+                self.assertEqual(estimates['error'], 1)
+
     def test_same_rate_different_conditional_choices(self):
         for small, last, expected in [('0.0064', '0.0064', 'skip'), ('0.006', '0.012', 'scan')]:
             args = ','.join([small] * 14 + [last])
