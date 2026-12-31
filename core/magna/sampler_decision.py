@@ -13,9 +13,10 @@ def compare_samplers(circuit, *, pilot_shots, seed=0, task=None, options=None,
         raise ValueError('pilot_shots must be an integer of at least two draws per channel')
     if type(seed) is not int:
         raise ValueError('seed must be an integer')
+    options = dict(options or {})
     pilots = {}
     for method, pilot_seed in (('affine_support', seed), ('exact_marginal', seed+1)):
-        configuration = dict(options or {}, history_sampler=method)
+        configuration = dict(options, history_sampler=method)
         pilots[method] = run(circuit, shots=pilot_shots, seed=pilot_seed, weight_diagnostics_shots=pilot_shots,
             task=task, options=configuration, controllers=controllers,
             ideal_state=ideal_state, recovery=recovery, sampling=sampling)
@@ -27,6 +28,9 @@ def compare_samplers(circuit, *, pilot_shots, seed=0, task=None, options=None,
                   'Inspect preparation and resource costs separately. No production run is started.')
     if any(p['status'] != 'complete' for p in pilots.values()):
         result.update(status='failed', reason='pilot_incomplete')
+    elif options.get('integrate_fault_free'):
+        # Kappa still describes the original draws, before integration.
+        result['reason'] = 'integrate_fault_free'
     elif capped['efficiency']['kappa'] is None:
         result['reason'] = capped['efficiency']['status']
     else:

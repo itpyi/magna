@@ -464,13 +464,17 @@ def _print_weight_diagnostics(shots, efficiency):
           f'  Kappa           {label}', file=sys.stderr, flush=True)
 
 
-def _print_sampling_progress(completed, shots, method, efficiency):
+def _print_sampling_progress(completed, shots, options, efficiency):
+    method = options['history_sampler']
     if efficiency is None:
         print(f'[{completed}/{shots}] history_sampler={method}', file=sys.stderr, flush=True)
         return
     kappa = efficiency['kappa']
     label = f'{kappa:.6g}' if kappa is not None else f"unavailable ({efficiency['status']})"
     print(f'[{completed}/{shots}] history_sampler={method} kappa={label}', file=sys.stderr, flush=True)
+    if options.get('integrate_fault_free'):
+        print('Kappa describes the draws before fault-free integration.', file=sys.stderr, flush=True)
+        return
     print('High kappa means affine_support needs more draws than exact_marginal for the same precision; '
           'consider --history-sampler exact_marginal.', file=sys.stderr, flush=True)
 
@@ -554,7 +558,7 @@ def _run(circuit, *, shots, seed, task, options, controllers, ideal_state, recov
                 if report:
                     _print_weight_diagnostics(shots, efficiency)
                 if progress:
-                    _print_sampling_progress(completed, shots, compiled.options['history_sampler'], efficiency)
+                    _print_sampling_progress(completed, shots, compiled.options, efficiency)
                 sampling_started = monotonic()
     finally:
         state = compiled._sync_execution()

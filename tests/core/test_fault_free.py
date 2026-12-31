@@ -4,7 +4,7 @@ from io import StringIO
 import math
 import unittest
 
-from magna import ControllerRegistry, compile_circuit, parse_circuit, run
+from magna import ControllerRegistry, compare_samplers, compile_circuit, parse_circuit, run
 
 
 ON = {'integrate_fault_free': True}
@@ -37,6 +37,96 @@ class FaultFreeTests(unittest.TestCase):
                         self.assertEqual(result[key], ordinary[key])
                 if not cutoff:
                     self.assertLess(result['resources']['queries'], ordinary['resources']['queries'])
+
+    def test_small_conditional_standard_error(self):
+        fault = 'X_ERROR(1099511627775/1099511627776) 0'
+        selected = fault + '\nX_ERROR(1/2) 1\nM 1\nDETECTOR rec[-1]\nPOSTSELECT det[0]'
+        for text, sampling in ((fault, {'method': 'importance', 'proposal_scale': '1/2'}),
+                               (selected, None)):
+            with self.subTest(sampling=sampling):
+                result = run(parse_circuit(text), task={'outputs': [0]}, ideal_state=parse_circuit('I 0'),
+                             sampling=sampling, shots=2, seed=0, weight_diagnostics_shots=0,
+                             options=dict(ON, noise_sampler='scan'))
+                # The paired rows are (w, w) and (0, 0). The exact term
+                # adds w * d / 2 to acceptance alone in both examples.
+                d = 2**-40
+                expected = d / (1 + d)**2
+                sci = result['standard_errors_scientific']['conditional_error']
+                for se in (result['standard_errors']['conditional_error'],
+                           math.ldexp(sci['mantissa'], sci['exponent2'])):
+                    self.assertGreater(se, 0)
+                    self.assertTrue(math.isclose(se, expected, rel_tol=1e-10), se)
+
+    @staticmethod
+    def scalar_echo():
+        registry = ControllerRegistry()
+        registry.register('echo', lambda bits, config: bits, version='1')
+        circuit = parse_circuit('H 0\nT 0\nMX 0\nDETECTOR rec[-1]\n'
+                                'CONTROL[echo] det[0] -> ctrl[0]\nCX ctrl[0] 1',
+                                controllers=registry)
+        return dict(circuit=circuit, task={'outputs': [1]}, ideal_state=parse_circuit('I 0'))
+
+    def test_scalar_history_query_budget(self):
+        args = dict(self.scalar_echo(), shots=8, seed=44, weight_diagnostics_shots=0)
+        for sampler in ('affine_support', 'exact_marginal'):
+            with self.subTest(sampler=sampler):
+                options = dict(ON, history_sampler=sampler)
+                reference = run(**args, options=options)
+                limit = reference['resources']['queries']
+                exact = run(**args, options=dict(options, max_queries=limit))
+                self.assertEqual(exact['status'], 'complete', exact['failures'])
+                self.assertEqual(exact['completed'], args['shots'])
+                self.assertEqual(exact['estimates'], reference['estimates'])
+                self.assertEqual(exact['resources']['queries'], limit)
+                short = run(**args, options=dict(options, max_queries=limit - 1))
+                self.assertEqual(short['status'], 'failed')
+                self.assertEqual(short['resources']['queries'], limit - 1)
+                self.assertEqual(short['completed'], 0 if sampler == 'affine_support' else args['shots'] - 1)
+
+    def test_integrated_pilot_preserves_diagnostics_without_recommending(self):
+        pilot = compare_samplers(**self.scalar_echo(), options=ON, pilot_shots=1024)
+        for result in pilot['pilots'].values():
+            self.assertEqual(result['standard_errors']['conditional_error'], 0)
+        self.assertGreater(pilot['pilots']['affine_support']['efficiency']['kappa'], 0)
+        self.assertEqual(pilot['status'], 'inconclusive')
+        self.assertEqual(pilot['reason'], 'integrate_fault_free')
+        self.assertIsNone(pilot['gamma'])
+        self.assertIsNone(pilot['recommended_sampler'])
+
+    def test_exact_term_smaller_than_mean_precision(self):
+        # The restored ratio rounds to one, but the correction still
+        # determines the entire paired standard error.
+        for power in (60, 1150):
+            with self.subTest(power=power):
+                d = 1 << power
+                result = run(parse_circuit(f'X_ERROR({d-1}/{d}) 0'), ideal_state=parse_circuit('I 0'),
+                             sampling={'method': 'importance', 'proposal_scale': '1/2'},
+                             shots=2, seed=0, weight_diagnostics_shots=0, options=dict(ON, noise_sampler='scan'))
+                sci = result['standard_errors_scientific']['conditional_error']
+                self.assertAlmostEqual(math.ldexp(sci['mantissa'], sci['exponent2'] + power), 1)
+
+    def test_replay_stops_before_callback_if_another_marginal_is_required(self):
+        calls = []
+        registry = ControllerRegistry()
+        registry.register('echo', lambda bits, config: calls.append(bits) or bits, version='1')
+        circuit = parse_circuit('H 0 1\nT 0 1\nMX 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n'
+                                'CONTROL[echo] det[0] -> ctrl[0]\nCX ctrl[0] 2\n'
+                                'CONTROL[echo] det[1] -> ctrl[1]\nCX ctrl[1] 2', controllers=registry)
+        args = dict(task={'outputs': [2]}, ideal_state=parse_circuit('I 0'), shots=1, weight_diagnostics_shots=0)
+        options = dict(ON, history_sampler='exact_marginal')
+        reference = run(circuit, **args, options=options)
+        setup_calls = len(calls) - 2
+        calls.clear()
+        limit = reference['resources']['queries'] - 1
+        short = run(circuit, **args, options=dict(options, max_queries=limit))
+        self.assertEqual(short['status'], 'failed')
+        self.assertEqual(len(calls), setup_calls)
+
+    def test_progress_explains_preintegration_kappa(self):
+        with redirect_stderr(StringIO()) as progress:
+            run(**self.scalar_echo(), options=ON, shots=16, progress_every=16)
+        self.assertIn('before fault-free integration', progress.getvalue())
+        self.assertNotIn('consider --history-sampler', progress.getvalue())
 
     def test_invisible_and_cancelling_events_are_not_empty(self):
         # Even if the accepted mass is always one, the residual has variance.

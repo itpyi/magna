@@ -10,9 +10,7 @@ struct FileBatch {
     ScientificAccumulator values;
     std::optional<FaultFreeTerm> constant;
     ScientificSummary summary() const {
-        auto result = values.summary();
-        if(constant && values.count) constant->restore(values, result);
-        return result;
+        return constant && count() ? constant->summary() : values.summary();
     }
     WeightAccumulator weights;
     NoiseWeightCache noise_weights;
@@ -21,7 +19,7 @@ struct FileBatch {
     // Storage reused by sample(); it carries nothing from one draw to the next.
     Bits symbols;
     std::vector<std::optional<ScientificValue>> row;
-    size_t count() const { return values.count; }
+    size_t count() const { return constant ? constant->residual.count : values.count; }
 
     // Randomness is addressed by the absolute draw index, even when Python
     // splits a batch for a progress report or the diagnostic window.
@@ -157,9 +155,7 @@ struct FileBatch {
         else add(result, diagnostics);
     }
     void add_zero() {
-        row.assign(2, ScientificValue{0, 0});
-        if(!constant->error) row[1].reset();
-        values.add(row);
+        constant->add({}, {});
     }
     void add(const HistoryResult& result, bool diagnostics) {
         HistoryContribution computed;
@@ -182,6 +178,7 @@ struct FileBatch {
         // Diagnostics describe the original proposal even for a row
         // whose contribution to the residual is zero.
         if(result.integrated) add_zero();
+        else if(constant) constant->add(*row[0], row[1].value_or(ScientificValue{}));
         else values.add(row);
         if(diagnostics) {
             weights.add(contribution->weight);

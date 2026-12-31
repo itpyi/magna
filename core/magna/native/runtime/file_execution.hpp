@@ -792,6 +792,7 @@ private:
         CompiledExperiment& run;
         const ExecutionHooks& hooks;
         bool supplied;
+        std::optional<size_t> replay_queries;
         const SelectionChecks* checks = nullptr;
         Bits* symbols = nullptr;
         HistoryResult result;
@@ -809,6 +810,12 @@ private:
         CausalSample(CompiledExperiment& run, const ExecutionHooks& hooks, bool supplied)
             : run(run), hooks(hooks), supplied(supplied) {}
 
+        // An integrated scalar replay has no terminal evaluation. Each
+        // exact marginal still checks its own budget before it runs.
+        void check_remaining_budget() const {
+            if(replay_queries && !*replay_queries) run.context.check_time(run.limits);
+            else run.context.check(run.limits);
+        }
         bool stop_before(size_t cut, bool diagnostics) {
             const auto* packed = symbols ? &run.symbol_plan->checks : nullptr;
             if(packed ? packed->excludes(*symbols, cut) : checks && checks->excludes(protocol_assignment.frame, cut))
@@ -817,7 +824,7 @@ private:
             // can reject. With diagnostics even that prefix needs a mass query.
             if(run.limits.queries) {
                 bool later = packed ? packed->can_exclude_after(cut) : checks && checks->can_exclude_after(cut);
-                if(diagnostics || !later) run.context.check(run.limits);
+                if(diagnostics || !later) check_remaining_budget();
             }
             return false;
         }
@@ -910,9 +917,10 @@ private:
                     run.context.reference_network_evaluations["sampling"]++;
                     run.context.kernel_seconds +=
                             std::chrono::duration<double>(std::chrono::steady_clock::now() - tick).count();
-                    // An exact marginal can use the last query. This path
-                    // still needs acceptance whatever the decoder returns.
-                    if(run.limits.queries) run.context.check(run.limits);
+                    if(run.limits.queries) {
+                        if(replay_queries) --*replay_queries;
+                        check_remaining_budget();
+                    }
                     if(hooks.branch) {
                         word = hooks.branch(marginal.terms, pending);
                         sampled_mass = ProbabilityMarginal{marginal.terms, pending}.value(word);
@@ -1112,7 +1120,16 @@ public:
         bool skip = integrate && !diagnostics && !history;
         start_batch_draw(draw_state, symbols, counts, pending, weights, block, integrate, skip);
         if(draw_state.result.integrated && !diagnostics) {
-            if(history) draw_state.observe(false);
+            if(history) {
+                if(limits.queries) {
+                    // Exact marginal requests are fixed before any callbacks.
+                    // Stop before the next decoder if a later query is mandatory.
+                    draw_state.replay_queries = proposal ? 0 : std::count_if(
+                            observation.requests.begin(), observation.requests.end(),
+                            [](const auto& request) { return request.pending && !request.affine; });
+                }
+                draw_state.observe(false);
+            }
             context.check_time(limits);
             return std::move(draw_state.result);
         }

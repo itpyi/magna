@@ -150,8 +150,9 @@ must be sampled. Two methods are available; both are unbiased and both use the s
 | `exact_marginal` | Draws each needed bit from its exact conditional probability | None |
 
 The affine-support method avoids a conditional marginal query for every sampled bit, at the price
-of a reweighting that adds variance; which one wins depends on the task, and kappa and the pilot
-below measure it. Select with `--history-sampler exact_marginal` or `options={"history_sampler": "exact_marginal"}`.
+of a reweighting that adds variance. The faster choice at a given precision depends on the task.
+Without fault-free integration, kappa and the pilot below help compare the methods.
+Select with `--history-sampler exact_marginal` or `options={"history_sampler": "exact_marginal"}`.
 The runner never switches methods on its own.
 Tasks whose feedback is all affine and that request no records sample only faults,
 and this setting has no effect; `compilation.sampled_history` in the inspect report says which applies.
@@ -303,7 +304,10 @@ may complete more draws with fewer diagnostics.
 magna run physical.magna --task task.json --shots 10000 --progress-every 1000
 ```
 
-For a run with `affine_support`, *kappa* estimates the variance of its conditional error estimate divided by
+Kappa describes the draws **before** [fault-free integration](#integrating-fault-free-draws).
+It cannot predict the relative precision of the integrated estimates.
+
+For ordinary sampling with `affine_support`, *kappa* estimates the variance of its conditional error estimate divided by
 the variance `exact_marginal` would give with the same noise proposal.
 A kappa of 3 means `affine_support` needs about three times as many draws for the same precision.
 The time per draw can differ too; the pilot below takes both into account.
@@ -345,6 +349,8 @@ Weight diagnostics cover every pilot draw and count toward the reported times,
 so a production run with the default setting can be faster per draw.
 Gamma is kappa times the affine-support time per draw divided by the exact-marginal time per draw;
 above one it favours `exact_marginal`.
+With `integrate_fault_free` enabled, successful pilots report `inconclusive` with reason `integrate_fault_free`.
+Both timings and the original diagnostics remain available, but gamma and the recommendation are null.
 The recommendation is advice only. The next production run uses whatever you configure.
 Both pilot results, including their preparation cost and resource summaries, are kept under `pilots`.
 A failed pilot reports `status: "failed"`; an inconclusive one `status: "inconclusive"`.

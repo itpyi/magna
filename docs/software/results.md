@@ -43,6 +43,8 @@ not the mean of per-draw ratios. Its standard error uses the paired delta method
 With [fault-free integration](sampling.md#integrating-fault-free-draws), the means include
 the exact fault-free contribution once, including in a nonempty partial result.
 Weight diagnostics describe the original proposal over the diagnostic prefix.
+In particular, `efficiency.kappa` compares the two history samplers before fault-free integration.
+Use the reported standard errors to judge the precision of the integrated estimates.
 
 Standard errors describe variation over the sampled faults and decoder inputs.
 A task with no error channels, no external decoder and no requested records has zero standard error.
@@ -76,7 +78,7 @@ With 0, both counts are zero, the measurements are `null` and `efficiency.status
 | `weights.mean` | Mean importance weight (1 under physical sampling with integrated histories) |
 | `weights.ess` | Effective sample size `(sum w)^2 / sum(w^2)` of the weights alone |
 | `efficiency.zero_weights` | Number of covered draws with zero weight. A draw rejected by postselection can still have positive weight. |
-| `efficiency.kappa` | For a run with `affine_support`, the estimated variance of the conditional error relative to `exact_marginal` with the same noise proposal; 1 for a run with `exact_marginal`; `null` when it cannot be computed, with the [reason](sampling.md#kappa-and-progress) in `efficiency.status` |
+| `efficiency.kappa` | Estimated conditional-error variance ratio for `affine_support` relative to `exact_marginal` under the same noise proposal, before fault-free integration. For `exact_marginal` the value is 1. If unavailable, the value is `null` and `efficiency.status` gives the [reason](sampling.md#kappa-and-progress). |
 | `history_sampler` | The configured history sampler, `affine_support` (default) or `exact_marginal`. It is reported for every run, but it draws bits only when `resources.compilation.sampled_history` is true |
 
 The expected mean weight is one. A `weights.ess` far below `weights.completed` means a few draws carry most of the weight.

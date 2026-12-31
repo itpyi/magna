@@ -7,6 +7,13 @@ namespace magic_native {
 struct FaultFreeTerm {
     ScientificValue acceptance;
     std::optional<ScientificValue> error;
+    ScientificMoments residual{};
+
+    // Integrated runs have just two columns. Keep their centered
+    // covariance factor so nearly proportional rows retain their uncertainty.
+    void add(ScientificValue a, ScientificValue j) {
+        residual.merge({1, {a.first, j.first}, {}, {a.second, j.second}});
+    }
 
     static std::optional<FaultFreeTerm> prepare(CompiledExperiment& run, const ExecutionHooks& hooks) {
         const auto& noise = run.noise;
@@ -58,39 +65,52 @@ struct FaultFreeTerm {
         return FaultFreeTerm{*row.values[0].scientific, row.values[1].scientific};
     }
 
-    // Restore only the means. The standard errors of the two columns
-    // already describe the random part, even for a partial run.
-    void restore(const ScientificAccumulator& residual, ScientificSummary& out) const {
-        auto add = [&](size_t i, ScientificValue term) {
-            auto x = *out.estimates[i].scientific;
-            if(!term.first) return x;
-            if(!x.first) x = term;
-            else {
-                auto scale = std::max(x.second, term.second);
-                x = efficiency_scaled(efficiency_shift(x.first, x.second - scale) +
-                        efficiency_shift(term.first, term.second - scale), scale);
-            }
-            out.estimates[i] = ranged_value(x);
-            return x;
-        };
-        auto a = add(0, acceptance);
-        if(!error) return;
-        auto j = add(1, *error);
-        if(!a.first) return;
-        auto ratio = efficiency_quotient(j, a);
-        out.estimates[2] = ranged_value(ratio);
-        if(residual.count < 2) return;
+    static ScientificValue sum(ScientificValue x, ScientificValue y) {
+        if(!x.first) return y;
+        if(!y.first) return x;
+        auto scale = std::max(x.second, y.second);
+        return efficiency_scaled(efficiency_shift(x.first, x.second - scale) +
+                efficiency_shift(y.first, y.second - scale), scale);
+    }
 
-        // Put the residual error and ratio times residual acceptance on
-        // a common scale before applying their centered covariance.
-        const auto& stats = residual.stats;
-        auto x = residual.scales[0] + ratio.second, y = residual.scales[1];
-        auto scale = !ratio.first || !stats.acceptance.m2 ? y : !stats.error.m2 ? x : std::max(x, y);
-        auto u = stats.acceptance.m2 ? efficiency_shift(ratio.first, x - scale) : 0;
-        auto v = stats.error.m2 ? efficiency_shift(1, y - scale) : 0;
-        auto variance = v * v * stats.error.m2 - 2 * u * v * stats.cross + u * u * stats.acceptance.m2;
-        auto se = std::sqrt(std::max(0.L, variance) / residual.count / (residual.count - 1));
-        out.standard_errors[2] = ranged_value(efficiency_scaled(se / a.first, scale - a.second));
+    // First row of the centered covariance factor applied to (-J, A).
+    // Align exponents before subtracting and retain the product roundoff.
+    ScientificValue project(ScientificValue a, ScientificValue j) const {
+        const auto& root = residual.root;
+        auto x = a.second + residual.scales[1], y = j.second + residual.scales[0];
+        if(!a.first || !root[1]) return efficiency_scaled(-j.first * root[0], y);
+        if(!j.first || !root[0]) return efficiency_scaled(a.first * root[1], x);
+        auto scale = std::max(x, y);
+        auto u = efficiency_shift(a.first, x - scale), v = efficiency_shift(j.first, y - scale);
+        auto p = v * root[0];
+        return efficiency_scaled(std::fma(u, root[1], -p) - std::fma(v, root[0], -p), scale);
+    }
+
+    ScientificSummary summary() const {
+        auto out = residual.summary(error.has_value());
+        auto sampled_a = *out.estimates[0].scientific;
+        auto a = sum(sampled_a, acceptance);
+        out.estimates[0] = ranged_value(a);
+        if(!error) return out;
+        auto sampled_j = *out.estimates[1].scientific;
+        auto j = sum(sampled_j, *error);
+        out.estimates[1] = ranged_value(j);
+        if(!a.first) return out;
+        out.estimates[2] = ranged_value(efficiency_quotient(j, a));
+        if(residual.count < 2) return out;
+
+        // The ratio gradient is (-J, A) / A². Project the sampled means
+        // and exact term separately: even a term too small to change the
+        // rounded ratio can account for the entire standard error.
+        auto first = sum(project(sampled_a, sampled_j), project(acceptance, *error));
+        auto second = efficiency_scaled(a.first * residual.root[2], a.second + residual.scales[1]);
+        auto scale = !first.first ? second.second : !second.first ? first.second : std::max(first.second, second.second);
+        auto norm = std::hypot(efficiency_shift(first.first, first.second - scale),
+                efficiency_shift(second.first, second.second - scale));
+        auto divisor = std::sqrt((long double)residual.count * (residual.count - 1));
+        out.standard_errors[2] = ranged_value(efficiency_scaled(norm / divisor / (a.first * a.first),
+                scale - 2 * a.second));
+        return out;
     }
 };
 } // namespace magic_native
