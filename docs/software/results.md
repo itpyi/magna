@@ -40,6 +40,10 @@ importance weight when a proposal is used. The conditional error is the ratio of
 not the mean of per-draw ratios. Its standard error uses the paired delta method.
 `conditional_error` is `null` when the aggregate acceptance is zero.
 
+With [fault-free integration](sampling.md#integrating-fault-free-draws), the means include
+the exact fault-free contribution once, including in a nonempty partial result.
+Weight diagnostics describe the original proposal over the diagnostic prefix.
+
 Standard errors describe variation over the sampled faults and decoder inputs.
 A task with no error channels, no external decoder and no requested records has zero standard error.
 With fewer than two completed draws, standard errors are `null`.

@@ -1,13 +1,19 @@
 // Native collection of complete histories; no per-draw language conversion.
 // Statistics accumulate as draws arrive; only requested sampled records are kept.
 #pragma once
-#include "file_execution.hpp"
+#include "fault_free.hpp"
 #include "history_efficiency.hpp"
 #include "../foundation/philox.hpp"
 #include <deque>
 namespace magic_native {
 struct FileBatch {
     ScientificAccumulator values;
+    std::optional<FaultFreeTerm> constant;
+    ScientificSummary summary() const {
+        auto result = values.summary();
+        if(constant && values.count) constant->restore(values, result);
+        return result;
+    }
     WeightAccumulator weights;
     NoiseWeightCache noise_weights;
     HistoryEfficiency efficiency;
@@ -55,7 +61,8 @@ struct FileBatch {
             auto& lane = lanes.emplace_back(run, count() + j, *key);
             auto& draw = lane.draw;
             run.start_batch_draw(draw, lane.symbols, lane.counts, pending, noise_weights,
-                    noise_draw(run, hooks, count() + j));
+                    noise_draw(run, hooks, count() + j), constant.has_value(), !diagnostics);
+            if(draw.result.integrated && !diagnostics) continue;
             lane.active = !draw.stop_before(0, diagnostics);
             if(!lane.active) continue;
             draw.prepare_sector_draw();
@@ -116,6 +123,10 @@ struct FileBatch {
         // No contribution is committed before all callbacks in this group
         // succeed. Terminal evaluation and accumulation keep draw order.
         for(auto& lane : lanes) {
+            if(lane.draw.result.integrated && !diagnostics) {
+                add_zero();
+                continue;
+            }
             auto result = lane.draw.finish_observed(lane.active, diagnostics, pending);
             if(pending && !result.masses.acceptance.zero())
                 noise_weights.complete(run.noise_owner, lane.counts, result.noise, run.limits.noise_weights);
@@ -124,6 +135,7 @@ struct FileBatch {
     }
 
     size_t advance(CompiledExperiment& run, const ExecutionHooks& hooks, bool diagnostics, size_t remaining) {
+        if(!count() && run.limits.integrate_fault_free) constant = FaultFreeTerm::prepare(run, hooks);
         // Only the first advance after diagnostics has all previous draws in
         // the weight summary. Rejected draws now skip the weight lookup.
         if(!diagnostics && weights.count && count() == weights.count) noise_weights.retry_after_diagnostics();
@@ -139,8 +151,15 @@ struct FileBatch {
         return n;
     }
     void sample(CompiledExperiment& run, const ExecutionHooks& hooks, bool diagnostics) {
-        add(run.sample_batch(hooks, diagnostics, symbols, noise_weights, noise_draw(run, hooks, count())),
-                diagnostics);
+        auto result = run.sample_batch(hooks, diagnostics, symbols, noise_weights,
+                noise_draw(run, hooks, count()), constant.has_value());
+        if(result.integrated && !diagnostics) add_zero();
+        else add(result, diagnostics);
+    }
+    void add_zero() {
+        row.assign(2, ScientificValue{0, 0});
+        if(!constant->error) row[1].reset();
+        values.add(row);
     }
     void add(const HistoryResult& result, bool diagnostics) {
         HistoryContribution computed;
@@ -160,10 +179,14 @@ struct FileBatch {
             if(diagnostics) WeightAccumulator::validate(contribution->weight);
         }
         if(!result.samples.empty()) records.reserve(records.size() + 1);
-        values.add(row);
+        // Diagnostics describe the original proposal even for a row
+        // whose contribution to the residual is zero.
+        if(result.integrated) add_zero();
+        else values.add(row);
         if(diagnostics) {
             weights.add(contribution->weight);
-            efficiency.add(*row[0], row[1], contribution->weight, contribution->noise_weight);
+            efficiency.add(*contribution->values[0].scientific, contribution->values[1].scientific,
+                    contribution->weight, contribution->noise_weight);
         }
         if(!result.samples.empty()) records.push_back(result.samples);
     }

@@ -33,6 +33,10 @@ PyObject* execution_error() {
 RuntimeLimits read_runtime_limits(PyObject* raw) {
     RuntimeLimits limits;
     limits.phase = phase_limits(raw);
+    if(auto* value = PyDict_GetItemString(raw, "integrate_fault_free")) {
+        if(!PyBool_Check(value)) throw std::invalid_argument("integrate_fault_free must be a boolean");
+        limits.integrate_fault_free = value == Py_True;
+    }
     if(auto* value = PyDict_GetItemString(raw, "noise_sampler")) {
         auto method = file_text(value);
         if(method == "scan") limits.noise_sampler = NoiseSampler::Scan;
@@ -497,7 +501,7 @@ PyObject* file_batch_summary(PyObject*, PyObject* cap) {
     try {
         auto* batch = file_batch_handle(cap);
         if(!batch) return nullptr;
-        auto summary = batch->values.summary();
+        auto summary = batch->summary();
         auto weights = batch->weights.summary();
         Object out(output_scientific_summary(summary)), records(PyList_New(batch->records.size()));
         for(size_t j = 0; j < batch->records.size(); j++)

@@ -33,6 +33,7 @@ struct HistoryMasses {
 struct HistoryResult {
     HistoryMasses masses;
     ActualNoise noise;
+    bool integrated = false;
     std::vector<int> samples;
     std::optional<Integer> proposal_denominator;
     size_t decoder_calls = 0, recovery_decoder_calls = 0, sampled_parities = 0;
@@ -1065,36 +1066,56 @@ public:
         uint64_t key;
     };
     void start_batch_draw(CausalSample& draw_state, Bits& symbols, NoiseCounts& counts, bool pending,
-            NoiseWeightCache& weights, std::optional<BlockDraw> block) {
+            NoiseWeightCache& weights, std::optional<BlockDraw> block, bool integrate, bool skip_empty) {
         const auto& hooks = draw_state.hooks;
         if(!selection_checks.rows.empty()) draw_state.checks = &selection_checks;
         if(symbol_plan) {
             symbol_plan->faults.start(symbols);
             draw_state.symbols = &symbols;
         }
+        // A selected physical channel counts even if it projects to zero
+        // or cancels another channel. The projected symbols cannot tell us.
+        bool empty = true;
         if(block) {
             auto& drawn = draw_state.result.noise.drawn;
             counts = block->block.sample(noise, noise_blocks, block->shot, block->key, [&](size_t site, int64_t choice) {
+                empty = false;
                 if(symbol_plan) symbol_plan->faults.fault(symbols, site, size_t(choice));
                 else drawn.push_back(int64_t(noise.offsets[site] + size_t(choice)));
             });
             if(!symbol_plan) std::sort(drawn.begin(), drawn.end());
-        } else if(!symbol_plan) draw_state.result.noise = draw(hooks, &counts);
-        else if(!noise.categories.empty()) {
+        } else if(!symbol_plan) {
+            draw_state.result.noise = draw(hooks, &counts);
+            empty = draw_state.result.noise.drawn.empty();
+        } else if(!noise.categories.empty()) {
             counts = sample_categories(noise, hooks.seed(), true, [&](size_t site, int64_t choice) {
+                empty = false;
                 symbol_plan->faults.fault(symbols, site, size_t(choice));
             });
+        }
+        draw_state.result.integrated = integrate && empty;
+        if(draw_state.result.integrated && skip_empty) {
+            context.check_time(limits);
+            return;
         }
         if(!pending && !noise.categories.empty())
             weights.complete(noise_owner, counts, draw_state.result.noise, limits.noise_weights);
         draw_state.initialize();
     }
     HistoryResult sample_batch(const ExecutionHooks& hooks, bool diagnostics, Bits& symbols, NoiseWeightCache& weights,
-            std::optional<BlockDraw> block = {}) {
+            std::optional<BlockDraw> block = {}, bool integrate = false) {
         CausalSample draw_state(*this, hooks, false);
         NoiseCounts counts;
         const bool pending = !diagnostics && !noise.factor_powers.empty();
-        start_batch_draw(draw_state, symbols, counts, pending, weights, block);
+        // A scalar history shares the caller's RNG with later draws. Keep
+        // its observation schedule even when the terminal score is known.
+        bool skip = integrate && !diagnostics && !history;
+        start_batch_draw(draw_state, symbols, counts, pending, weights, block, integrate, skip);
+        if(draw_state.result.integrated && !diagnostics) {
+            if(history) draw_state.observe(false);
+            context.check_time(limits);
+            return std::move(draw_state.result);
+        }
         auto result = draw_state.finish(diagnostics, pending);
         if(pending && !result.masses.acceptance.zero())
             weights.complete(noise_owner, counts, result.noise, limits.noise_weights);

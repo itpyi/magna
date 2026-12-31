@@ -17,6 +17,7 @@
 namespace magic_native {
 struct RuntimeLimits : BoundaryLimits {
     bool capped_affine = true;
+    bool integrate_fault_free = false;
     std::optional<size_t> queries;
     std::optional<double> seconds;
     NoiseWeightOptions noise_weights;

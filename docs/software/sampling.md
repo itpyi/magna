@@ -21,6 +21,44 @@ All three use the same noise distribution. Changing the method can change result
 Circuits with guarded noise always use the scan.
 This option does not affect individual `sample` calls, enumeration or CUDA.
 
+## Integrating fault-free draws
+
+For CPU estimates of acceptance and error, you can compute the contribution of draws
+with no physical fault once per run. This can save decoder and query work.
+It can also reduce the standard error when an importance proposal makes those draws rare
+and gives them large weights.
+
+Pass `options={"integrate_fault_free": True}` to `run` to enable this estimator.
+The default is off. For a compiled circuit, set the option in `compile_circuit`.
+It works with physical and importance sampling and both history samplers.
+It does not change individual `sample` calls, exact enumeration or CUDA sampling.
+
+The sampler sums the possible decoder histories for the fault-free circuit
+and weights the accepted and joint error masses by the physical probability of no fault.
+It still draws noise for every shot. A fault-free draw now contributes zero to the sampled part
+and counts toward the number of draws. Faults that cancel or have no visible effect
+keep their usual contributions, as do all other draws with faults.
+The two exact contributions are added to the sampled means before computing conditional error.
+Standard errors use the variation and covariance of the sampled part.
+
+Compare time at the precision you need for each estimate.
+For example, when every draw is accepted under physical sampling, ordinary acceptance is exactly one.
+With this option, the fraction of draws with faults can fluctuate,
+so the acceptance estimate can have nonzero standard error and even exceed one.
+
+Runs with guarded noise, requested `sample_records` or extra Pauli `observables`
+use ordinary sampling. The same applies when a fault is certain,
+the exact probability product exceeds the internal size budget,
+or enumeration would exceed 64 histories or 64 unresolved bits in one request.
+Setup work counts toward the run's time and query limits, even when enumeration falls back.
+Reaching a run limit or a decoder failure still stops the run.
+
+The [diagnostic prefix](#weight-diagnostics) uses the original draw weights and histories.
+It can save less time because fault-free rows still need their diagnostics.
+Outside that prefix, batch decoders can skip fault-free rows.
+The scalar sampler keeps the observations needed to preserve the random stream.
+Enabling the option can change fixed-seed estimates, standard errors and query counts.
+
 ## Physical sampling
 
 By default faults are drawn from the error model declared in the circuit.
