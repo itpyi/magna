@@ -1,7 +1,9 @@
 // Check finite noise thresholds and shared scalar conversion independently of Python.
 #include "foundation/rational_random.hpp"
+#include "runtime/noise_block.hpp"
 #include "foundation/numeric.hpp"
 #include <cassert>
+#include <cmath>
 #include <initializer_list>
 #include <random>
 
@@ -15,7 +17,136 @@ struct ScriptedRng {
         return values[position++];
     }
 };
+static void check_mixed_scans() {
+    FileNoisePlan plan;
+    auto add = [&](size_t sites, int numerator, int denominator) {
+        auto cat = std::make_shared<FileNoiseCategory>(std::vector<FileFraction>{{numerator, denominator}});
+        plan.categories.insert(plan.categories.end(), sites, cat);
+    };
+    add(8, 1, 1000);
+    // One bit plane covers all 64 fair coins.
+    add(64, 1, 2);
+    plan.prepare_weights();
+    NoiseBlocks short_scan(plan, NoiseSampler::Auto);
+    assert(short_scan.sparse.size() == 1 && !short_scan.long_scan);
+    // Fewer sites across short groups can need many more random words.
+    plan.categories.resize(8);
+    for(int i = 0; i < 9; ++i) add(7, 250, 1001 + i);
+    plan.prepare_weights();
+    NoiseBlocks long_scan(plan, NoiseSampler::Auto);
+    assert(long_scan.sparse.size() == 1 && long_scan.scanned.size() == 9 && long_scan.long_scan);
+
+    // One fired site can take up to fourteen conditional comparisons.
+    auto skew = [&](size_t n, int weight, size_t heavy) {
+        std::vector<FileFraction> probabilities(15, {1, 1000});
+        probabilities[heavy] = {weight, 1000};
+        auto cat = std::make_shared<FileNoiseCategory>(std::move(probabilities));
+        plan.categories.resize(8);
+        plan.categories.insert(plan.categories.end(), n, cat);
+        plan.prepare_weights();
+        return NoiseBlocks(plan, NoiseSampler::Auto).long_scan;
+    };
+    assert(skew(167, 236, 14) && skew(168, 236, 14));
+    assert(skew(47, 986, 14));  // Certain occurrence still needs a choice.
+    assert(!skew(16, 236, 0) && skew(16, 236, 14));
+}
+
+static void check_skip_choices() {
+    // Both channels fire at 9.6%. Only the uniform one can use the spare byte.
+    auto channel = [](int small, int last) {
+        std::vector<FileFraction> p(15, {small, 10000});
+        p.back() = {last, 10000};
+        return std::make_shared<FileNoiseCategory>(std::move(p));
+    };
+    auto uniform = channel(64, 64), skew = channel(60, 120);
+    FileNoisePlan plan;
+    auto skips = [&](size_t n) {
+        plan.categories.assign(1024, uniform);
+        std::fill_n(plan.categories.begin(), n, skew);
+        plan.prepare_weights();
+        assert(plan.occurrences.size() == 1);
+        return !NoiseBlocks(plan, NoiseSampler::Auto).sparse.empty();
+    };
+    assert(skips(0) && skips(1));
+    assert(!skips(1024));
+    assert(!NoiseBlocks(plan, NoiseSampler::Skip).sparse.empty());
+    plan.categories.assign(1024, channel(1, 2));
+    plan.prepare_weights();
+    assert(!NoiseBlocks(plan, NoiseSampler::Auto).sparse.empty());
+}
+
+static void check_block_key() {
+    FileNoisePlan plan;
+    plan.categories.push_back(std::make_shared<FileNoiseCategory>(std::vector<FileFraction>{{1, 16}}));
+    plan.prepare_weights();
+    auto blocks = std::make_shared<const NoiseBlocks>(plan, NoiseSampler::Skip);
+    auto fires = [&](NoiseBlock& block, uint64_t key) {
+        bool hit = false;
+        block.sample(plan, blocks, 0, key, [&](size_t, int64_t) { hit = true; });
+        return hit;
+    };
+    NoiseBlock reused, fresh;
+    assert(fires(reused, 0) && !fires(fresh, 1));
+    assert(fires(reused, 1) == fires(fresh, 1));
+}
+
+// Disjoint pairs within each check give binomial counts. The last
+// histogram bin collects all draws with eleven or more physical faults.
+static void check_noise_blocks() {
+    constexpr size_t shots = 1 << 20, first = 1024, second = 128;
+    FileNoisePlan plan;
+    double rate[2];
+    for(int g = 0; g < 2; ++g) {
+        auto cat = std::make_shared<FileNoiseCategory>(std::vector<FileFraction>{{1, g ? 100 : 1000}});
+        rate[g] = std::ldexp(double(cat->occurrence.threshold), -64);
+        plan.categories.insert(plan.categories.end(), g ? second : first, cat);
+    }
+    plan.prepare_weights();
+    auto blocks = std::make_shared<const NoiseBlocks>(plan, NoiseSampler::Auto);
+    assert(blocks->sparse.size() == 2);
+    NoiseBlock block;
+    std::array<size_t, first + second> last{};
+    size_t hist[12]{}, hits[2]{}, pairs[2]{}, consecutive[2]{}, boundary[2]{}, cross = 0;
+    for(size_t s = 1; s <= shots; ++s) {
+        size_t count = 0;
+        block.sample(plan, blocks, s - 1, 470047, [&](size_t j, int64_t choice) {
+            assert(choice == 0 && j < last.size() && last[j] != s);
+            int g = j >= first;
+            ++hits[g];
+            ++count;
+            if(j % 2 && last[j - 1] == s) ++pairs[g];
+            if(g && last[j - first] == s) ++cross;
+            if(s % 2 == 0 && last[j] == s - 1) ++consecutive[g];
+            if(s > 1 && (s - 1) % 64 == 0 && last[j] == s - 1) ++boundary[g];
+            last[j] = s;
+        });
+        ++hist[std::min(size_t(11), count)];
+    }
+    auto check = [](size_t actual, size_t n, double p) {
+        assert(std::abs(actual - n * p) < 5 * std::sqrt(n * p * (1 - p)));
+    };
+    double pmf[12] = {1};
+    for(int g = 0; g < 2; ++g) {
+        auto n = g ? second : first;
+        auto p = rate[g];
+        check(hits[g], shots * n, p);
+        check(pairs[g], shots * n / 2, p * p);
+        check(consecutive[g], shots * n / 2, p * p);
+        check(boundary[g], (shots / 64 - 1) * n, p * p);
+        for(size_t j = 0; j < n; ++j) {
+            for(int k = 11; k > 0; --k) pmf[k] = pmf[k] * (k == 11 ? 1 : 1 - p) + pmf[k - 1] * p;
+            pmf[0] *= 1 - p;
+        }
+    }
+    check(cross, shots * second, rate[0] * rate[1]);
+    for(size_t k = 0; k < 12; ++k) check(hist[k], shots, pmf[k]);
+}
+
 int main() {
+    check_mixed_scans();
+    check_skip_choices();
+    check_block_key();
+    check_noise_blocks();
     RationalCoin third(Integer(1), Integer(3));
     assert(third.threshold == 0x5555555555555555ULL);
     ScriptedRng below{third.threshold - 1}, above{third.threshold + 1};
@@ -61,6 +192,44 @@ int main() {
     assert(uniform_index(15, uniform) == 1);
     assert(uniform.position == 2); // Reject the incomplete modulo bucket.
     assert(uniform_index(1, no_bits) == 0);
+
+    // The 24-bit guide must refine the same fraction, including at the
+    // exact 128-bit boundary F(2) = 2/2^64 - 1/2^128.
+    NoiseGap tiny(one_bucket, 2);
+    ScriptedRng just_inside{1ULL << 24, UINT64_MAX - 1}, on_edge{1ULL << 24, UINT64_MAX};
+    assert(tiny.draw(0, just_inside) == 1 && just_inside.position == 2);
+    assert(tiny.draw(0, on_edge) == 2 && on_edge.position == 2);
+    NoiseGap almost(near_one, 2);
+    ScriptedRng last_hit{UINT64_MAX, UINT64_MAX - 1}, last_miss{UINT64_MAX, UINT64_MAX};
+    assert(almost.draw(0xffffff, last_hit) == 1);
+    assert(almost.draw(0xffffff, last_miss) == 2);
+    for(size_t n : {1, 7, 63, 64, 65, 129}) {
+        NoiseGap gap(half, n);
+        for(size_t misses = 0; misses <= n; ++misses) {
+            // Binary .111...1000... is exactly F(misses). Force the
+            // comparison to use the same suffix for overlapping boundaries.
+            ScriptedRng tail{};
+            auto word = [&](size_t pos) -> uint64_t {
+                if(misses <= pos) return 0;
+                return UINT64_MAX << (64 - std::min(size_t(64), misses - pos));
+            };
+            tail.values = {word(24), word(64), word(128)};
+            tail.values.resize(n + 2, 0);
+            assert(gap.draw(uint32_t(word(0) >> 40), tail) == misses);
+        }
+    }
+    for(uint8_t n : {1, 3, 15}) {
+        FileNoiseCategory cat(std::vector<FileFraction>(n, FileFraction(1, 30)));
+        std::vector<int> counts(n);
+        for(int byte = 1; byte <= 255; ++byte) ++counts.at(NoiseBlock::choose(cat, n, uint8_t(byte), no_bits));
+        for(auto count : counts) assert(count == 255 / n);
+        ScriptedRng retry{0, 1};
+        assert(NoiseBlock::choose(cat, n, 0, retry) == (n == 1 ? 0 : 1));
+    }
+    FileNoiseCategory skew({{0, 1}, {1, 8}, {1, 4}});
+    ScriptedRng first{third.threshold - 1}, second{third.threshold};
+    assert(NoiseBlock::choose(skew, 0, 127, first) == 1);
+    assert(NoiseBlock::choose(skew, 0, 127, second) == 2);
 
     // Hardware-division route agrees bit for bit with the general exact route.
     std::mt19937_64 rng(20260927);

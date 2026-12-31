@@ -20,6 +20,13 @@ struct FileBatch {
     // Randomness is addressed by the absolute draw index, even when Python
     // splits a batch for a progress report or the diagnostic window.
     std::optional<uint64_t> key;
+    NoiseBlock noise_block;
+    std::optional<CompiledExperiment::BlockDraw> noise_draw(CompiledExperiment& run,
+            const ExecutionHooks& hooks, size_t shot) {
+        if(!run.uses_noise_blocks()) return {};
+        if(!key) key = hooks.seed();
+        return CompiledExperiment::BlockDraw{noise_block, shot, *key};
+    }
     struct Lane {
         Philox random;
         ExecutionHooks hooks;
@@ -47,7 +54,8 @@ struct FileBatch {
         for(size_t j = 0; j < n; ++j) {
             auto& lane = lanes.emplace_back(run, count() + j, *key);
             auto& draw = lane.draw;
-            run.start_batch_draw(draw, lane.symbols, lane.counts, pending, noise_weights);
+            run.start_batch_draw(draw, lane.symbols, lane.counts, pending, noise_weights,
+                    noise_draw(run, hooks, count() + j));
             lane.active = !draw.stop_before(0, diagnostics);
             if(!lane.active) continue;
             draw.prepare_sector_draw();
@@ -131,7 +139,8 @@ struct FileBatch {
         return n;
     }
     void sample(CompiledExperiment& run, const ExecutionHooks& hooks, bool diagnostics) {
-        add(run.sample_batch(hooks, diagnostics, symbols, noise_weights), diagnostics);
+        add(run.sample_batch(hooks, diagnostics, symbols, noise_weights, noise_draw(run, hooks, count())),
+                diagnostics);
     }
     void add(const HistoryResult& result, bool diagnostics) {
         HistoryContribution computed;

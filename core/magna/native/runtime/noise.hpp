@@ -315,6 +315,8 @@ struct NoiseCounts {
     }
 };
 
+enum class NoiseSampler { Auto, Scan, Skip };
+
 struct NoiseWeightOptions {
     std::optional<size_t> max_entries;
     size_t miss_budget = 32;
@@ -412,15 +414,34 @@ public:
     }
 };
 
+template<class Rng, class Select>
+inline void scan_group(const FileNoisePlan::Occurrences& group, Rng& rng, bool skip_conditional, Select select) {
+    for(size_t start = 0; start < group.sites.size(); start += 64) {
+        auto count = std::min(size_t(64), group.sites.size() - start);
+        auto live = count == 64 ? ~uint64_t(0) : (uint64_t(1) << count) - 1;
+        if(skip_conditional) live &= group.unconditional[start / 64];
+        if(count < 8) {
+            for(size_t k = 0; k < count; k++)
+                if((live & (uint64_t(1) << k)) && group.coin.draw(rng)) select(group.sites[start + k]);
+            continue;
+        }
+        auto selected = group.coin.draw_bits(rng, live);
+        while(selected) {
+            auto bit = unsigned(__builtin_ctzll(selected));
+            selected &= selected - 1;
+            select(group.sites[start + bit]);
+        }
+    }
+}
+
 // The receiver can consume the selected category immediately. Likelihood
 // counts always follow the physical site, including an invisible action.
-template<class Receive>
-inline NoiseCounts sample_categories(const FileNoisePlan& plan, uint64_t seed, bool skip_conditional, Receive receive) {
-    Mt19937_64 rng(seed);
+template<class Receive, class Draw>
+inline NoiseCounts count_categories(const FileNoisePlan& plan, bool skip_conditional, Receive receive, Draw draw) {
     auto counts = plan.absent_counts[skip_conditional];
     std::vector<size_t> present(plan.count_weights.size());
-    auto select = [&](size_t j) {
-        receive(j, plan.categories[j]->draw_present(rng));
+    auto select = [&](size_t j, int64_t choice) {
+        receive(j, choice);
         if(!plan.factor_groups.empty()) {
             auto table = plan.count_groups[j];
             if(table >= 0) present[size_t(table)]++;
@@ -431,25 +452,17 @@ inline NoiseCounts sample_categories(const FileNoisePlan& plan, uint64_t seed, b
             }
         }
     };
-    for(const auto& group : plan.occurrences) {
-        for(size_t start = 0; start < group.sites.size(); start += 64) {
-            auto count = std::min(size_t(64), group.sites.size() - start);
-            auto live = count == 64 ? ~uint64_t(0) : (uint64_t(1) << count) - 1;
-            if(skip_conditional) live &= group.unconditional[start / 64];
-            if(count < 8) {
-                for(size_t k = 0; k < count; k++)
-                    if((live & (uint64_t(1) << k)) && group.coin.draw(rng)) select(group.sites[start + k]);
-                continue;
-            }
-            auto selected = group.coin.draw_bits(rng, live);
-            while(selected) {
-                auto bit = unsigned(__builtin_ctzll(selected));
-                selected &= selected - 1;
-                select(group.sites[start + bit]);
-            }
-        }
-    }
+    draw(select);
     return {std::move(counts), std::move(present)};
+}
+
+template<class Receive>
+inline NoiseCounts sample_categories(const FileNoisePlan& plan, uint64_t seed, bool skip_conditional, Receive receive) {
+    Mt19937_64 rng(seed);
+    return count_categories(plan, skip_conditional, receive, [&](auto select) {
+        for(const auto& group : plan.occurrences)
+            scan_group(group, rng, skip_conditional, [&](size_t j) { select(j, plan.categories[j]->draw_present(rng)); });
+    });
 }
 inline FileNoiseDraw draw_noise(const FileNoisePlan& plan, uint64_t seed, bool sparse, bool skip_conditional = false,
         NoiseCounts* pending = nullptr) {

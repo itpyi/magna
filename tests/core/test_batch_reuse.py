@@ -178,7 +178,9 @@ class BatchReuseTests(unittest.TestCase):
         sizes = []
         for budget in (8192, 65536):
             with self.subTest(budget=budget):
-                plan = compile_circuit(circuit, task={'outputs': []}, options={'max_table_bytes': budget})
+                # This reference replays individual sample() calls, which always scan.
+                plan = compile_circuit(circuit, task={'outputs': []},
+                                       options={'max_table_bytes': budget, 'noise_sampler': 'scan'})
                 before = plan._execution.state(True)['proposal_arithmetic_payload_bytes']
                 result = run(plan, shots=33, seed=4)
                 self.assertEqual(plan._execution.state(True)['proposal_arithmetic_payload_bytes'], before)
